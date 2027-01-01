@@ -2030,9 +2030,9 @@ def create_app(
             _require_session(session_id)
             # The ticket carries the unlock it was issued under, so the
             # socket it opens closes when that unlock ends.
+            # Attaching is no use of it: a window does that by itself, again
+            # and again, after a lost connection.
             ticket = tickets.issue(session_id, holder=unlock)
-            if unlock is not None:
-                lock.book.touch(unlock)
             return {"ticket": ticket, "expires_in": tickets.ttl}
 
         def _clamp_size(value: object) -> int:
@@ -2246,12 +2246,14 @@ def create_app(
                             break
                         continue
                     if holder is not None and (message.get("bytes") or message.get("text")):
-                        # Input is terminal activity, and only a live unlock
+                        # Input is terminal activity (a resize is not, it comes
+                        # with every attach), and only a live unlock
                         # may type: checked before every write, because an
                         # idle-expired or stale token is otherwise only
                         # dropped at the next sweep. The device binding was
                         # checked at attach.
-                        if not lock.book.touch(holder):
+                        use = lock.book.touch if message.get("bytes") else lock.book.live
+                        if not use(holder):
                             lock.book.revoke(holder)  # fires the closers, ours too
                             close_locked_soon()  # in case it had already gone
                             continue

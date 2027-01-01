@@ -122,7 +122,8 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
       if (state === 'background') away = true;
       else if (state === 'active' && away) {
         away = false;
-        l.appReturned();
+        const { conn: c, lock: lk } = latest.current;
+        l.appReturned(lk.state.tokenFor(c));
       }
     });
     return () => {

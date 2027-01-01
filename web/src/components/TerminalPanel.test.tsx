@@ -359,6 +359,52 @@ describe('TerminalPanel after a lost connection', () => {
     expect(sockets).toHaveLength(1)
   })
 
+  it('keeps trying for a tab that is chosen meanwhile, too', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' }), row({ id: 's2' })])
+    await show()
+    vi.mocked(terminalLib.ticketFor).mockRejectedValue(new TypeError('no network'))
+    await drop()
+    fireEvent.click(screen.getByText('s1'))
+    await wait(20_000)
+    expect(sockets).toHaveLength(1)
+    expect(screen.getByText(LOST)).toBeTruthy()
+    vi.mocked(terminalLib.ticketFor).mockClear().mockResolvedValue('t')
+    await wait(5000)
+    expect(sockets).toHaveLength(2)
+    expect(vi.mocked(terminalLib.ticketFor).mock.calls).toEqual([['s1']])
+  })
+
+  it('stops with the reason when the server refuses', async () => {
+    await show()
+    vi.mocked(terminalLib.ticketFor).mockClear().mockRejectedValue(new terminalLib.RefusedError('this device was forgotten'))
+    await drop()
+    await wait(60_000)
+    expect(terminalLib.ticketFor).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(LOST)).toBeNull()
+    expect(screen.getByText('this device was forgotten')).toBeTruthy()
+  })
+
+  it('does not wait for ever for an answer', async () => {
+    await show()
+    vi.mocked(terminalLib.listSessions).mockReturnValueOnce(new Promise(() => {}))
+    await drop()
+    await wait(20_000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('comes back after the computer slept, though nobody said that the connection is gone', async () => {
+    await show()
+    const close = vi.spyOn(last(), 'close')
+    await wait(600_000)
+    expect(sockets).toHaveLength(1)
+    vi.setSystemTime(Date.now() + 3_600_000)
+    await wait(10_000)
+    expect(close).toHaveBeenCalled()
+    expect(sockets).toHaveLength(2)
+    await wait(60_000)
+    expect(sockets).toHaveLength(2)
+  })
+
   it('stops when the session is gone, as after a restart of the server', async () => {
     await show()
     vi.mocked(terminalLib.listSessions).mockResolvedValue([])

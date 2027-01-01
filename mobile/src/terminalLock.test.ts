@@ -421,6 +421,19 @@ describe('a while in the background', () => {
     await expect(state.unlockHost(b.host, [b], null, false)).resolves.toEqual({ kind: 'need_password' });
   });
 
+  it('counts also when the app is left behind a prompt', async () => {
+    let saved!: () => void;
+    const { deps, state } = long();
+    (deps.secure.set as jest.Mock).mockImplementation(() => new Promise<void>((r) => { saved = r; }));
+    const pending = state.unlockHost(a1.host, [a1], 'pw', true);
+    await new Promise((r) => setImmediate(r));
+    expect(state.isPrompting()).toBe(true);
+    away(state, 5 * 60 * MIN);
+    saved();
+    await pending;
+    expect(state.tokenFor(a1)).toBeUndefined();
+  });
+
   it('a clock that was set back locks', async () => {
     const { state } = long();
     await state.unlockHost(a1.host, [a1], 'pw', false);

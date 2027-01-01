@@ -265,6 +265,9 @@ def test_the_longer_unlock_is_set_only_with_the_password(client, gate, lock, adm
     r = client.put(TIMES, json={"long": True}, headers=unlocked)
     assert r.json() == {"long": True, "expires_in": 28800, "hidden_seconds": None, "background_seconds": 1800}
     assert client.get(TIMES, headers=owner).json() == {"long": True}
+    now = time.monotonic()
+    lock.book._clock = lambda: now + 3600
+    assert client.get("/api/phone-link", headers=unlocked).status_code == 200  # the one that set it
     body = _unlock(client, owner).json()
     assert body.pop("token")
     assert body == {"expires_in": 28800, "hidden_seconds": None, "background_seconds": 1800}

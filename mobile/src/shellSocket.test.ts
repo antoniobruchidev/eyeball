@@ -339,7 +339,7 @@ describe('ShellLink', () => {
     await flush();
     FakeSocket.instances[0].serverOpen();
     if (told === 'before') FakeSocket.instances[0].serverClose(1006);
-    l.appReturned();
+    l.appReturned(undefined);
     if (told === 'after') FakeSocket.instances[0].serverClose(1006);
     await flush();
     expect(FakeSocket.instances).toHaveLength(2);
@@ -352,7 +352,7 @@ describe('ShellLink', () => {
     l.attach();
     await flush();
     FakeSocket.instances[0].serverOpen();
-    l.appReturned();
+    l.appReturned(undefined);
     FakeSocket.instances[0].serverClose(1006);
     await flush();
     FakeSocket.instances[1].serverClose(1006);
@@ -362,22 +362,39 @@ describe('ShellLink', () => {
     l.revive();
     await flush();
     FakeSocket.instances[2].serverOpen();
-    l.appReturned();
+    l.appReturned(undefined);
     tick(10_000);
     FakeSocket.instances[2].serverClose(1006);
     await flush();
     expect(FakeSocket.instances).toHaveLength(3);
   });
 
-  it('a return leaves a locked and an ended one alone', async () => {
-    const { l } = link();
+  it.each([['locked', 4002], ['exited', null]] as const)('a return leaves one that is %s alone', async (phase, code) => {
+    const { l, phases } = link();
     l.attach();
     await flush();
     FakeSocket.instances[0].serverOpen();
-    FakeSocket.instances[0].serverClose(4002);
-    l.appReturned();
+    if (code === null) FakeSocket.instances[0].serverText('{"exit":{"status":0}}');
+    FakeSocket.instances[0].serverClose(code ?? 1000);
+    l.appReturned(undefined);
     await flush();
+    expect(phases[phases.length - 1]).toBe(phase);
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('a return asks for nothing when the unlock went in the background', async () => {
+    const { l, ticket } = link([], 'u1');
+    l.attach();
+    await flush();
+    FakeSocket.instances[0].serverOpen();
+    FakeSocket.instances[0].serverClose(1006);
+    l.appReturned(undefined);
+    await flush();
+    expect(ticket).toHaveBeenCalledTimes(1);
+    l.unlockChanged('u2');
+    l.appReturned('u2');
+    await flush();
+    expect(ticket).toHaveBeenCalledTimes(2);
   });
 
   it('reattaches once after an eviction, and offers Reconnect on a second within 10 s', async () => {

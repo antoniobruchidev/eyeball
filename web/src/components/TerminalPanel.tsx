@@ -6,7 +6,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import {
   closeSession, debounce, decodeDown, encodeResize, listSessions,
-  openSession, openSocket, sendIfOpen, ticketFor,
+  openSession, openSocket, RefusedError, sendIfOpen, ticketFor,
 } from '../lib/terminal'
 import { TERMINAL_CLASS } from '../lib/hotkeys'
 import { VoiceButton, VoiceOff } from './VoiceButton'
@@ -22,6 +22,16 @@ const OWN_COPY_MS = 10_000
 
 /** How long to wait before each try to come back; the last one goes on. */
 const RETRY_SECONDS = [1, 2, 5]
+/** A request without an answer for so long has failed. */
+const ANSWER_MS = 15_000
+/** More than the minute to which a browser slows the timers of a hidden page. */
+const SLEPT_MS = 90_000
+
+function inTime<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('no answer')), ANSWER_MS) })
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer))
+}
 
 export function TerminalPanel({
   fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange,
@@ -77,6 +87,7 @@ export function TerminalPanel({
   const retryRef = useRef<{ timer: ReturnType<typeof setTimeout>; now: () => void } | null>(null)
   const triesRef = useRef(0)
   const comeBackRef = useRef<(id: string) => void>(() => {})
+  const notAttachedRef = useRef<(id: string, e: unknown) => void>(() => {})
   // What a program copied and the browser refused to: behind a Copy button,
   // whose click the browser does accept.
   const [uncopied, setUncopied] = useState<{ text: string; failed: boolean } | null>(null)
@@ -260,7 +271,7 @@ export function TerminalPanel({
       forgetRetry()
       if (!isCurrent()) return
       try {
-        const list = await listSessions()
+        const list = await inTime(listSessions())
         if (!isCurrent()) return
         if (!list.some(s => s.id === id)) {
           termRef.current?.write('\r\n[this session is over]\r\n')
@@ -269,11 +280,9 @@ export function TerminalPanel({
           return
         }
         mine += 1  // the attach takes the next number
-        await attach(id)
+        await inTime(attach(id))
       } catch (e) {
-        if (!isCurrent()) return
-        if (e instanceof LockedError) lock()
-        else comeBackRef.current(id)
+        if (isCurrent()) notAttachedRef.current(id, e)
       }
     }
     setDropped(true)
@@ -281,6 +290,36 @@ export function TerminalPanel({
     triesRef.current += 1
     retryRef.current = { timer: setTimeout(() => void go(), seconds * 1000), now: () => void go() }
   }
+
+  /** What follows when a tab could not be attached, for whatever reason it was tried. */
+  notAttachedRef.current = (id, e) => {
+    if (e instanceof LockedError) {
+      lock()
+    } else if (e instanceof RefusedError) {
+      setDropped(false)
+      setError(e.message)
+    } else {
+      comeBackRef.current(id)
+    }
+  }
+
+  // A computer that slept may not hear for minutes that its connection is
+  // gone, and the tab takes no key meanwhile. A clock that jumped tells.
+  useEffect(() => {
+    let seen = Date.now()
+    const timer = setInterval(() => {
+      const slept = Date.now() - seen > SLEPT_MS
+      seen = Date.now()
+      const id = activeIdRef.current
+      if (!slept || !id || !socketRef.current || isFinished() || !unlockedRef.current) return
+      attachSeq.current += 1  // its close is no news then
+      socketRef.current.close()
+      socketRef.current = null
+      comeBackRef.current(id)
+      retryRef.current?.now()
+    }, SLEPT_MS / 9)
+    return () => clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     const now = () => { if (!document.hidden) retryRef.current?.now() }
@@ -415,10 +454,9 @@ export function TerminalPanel({
     activeIdRef.current = activeId
     setUncopied(null)
     setDropped(false)
-    if (activeId) attach(activeId).catch(e => {
-      if (e instanceof LockedError) lock()
-      else setError('could not attach')
-    })
+    if (!activeId) return
+    const mine = attachSeq.current + 1  // as the attach takes it
+    attach(activeId).catch(e => { if (mine === attachSeq.current) notAttachedRef.current(activeId, e) })
   }, [activeId, attach])
 
   useEffect(() => { onActiveChange?.(activeId) }, [activeId, onActiveChange])
@@ -486,7 +524,9 @@ export function TerminalPanel({
   // does the work as soon as `unlocked` flips.
   const afterUnlock = () => {
     const id = activeIdRef.current
-    if (booted && id) attach(id).catch(() => setError('could not attach'))
+    if (!booted || !id) return
+    const mine = attachSeq.current + 1
+    attach(id).catch(e => { if (mine === attachSeq.current) notAttachedRef.current(id, e) })
   }
 
   return (

@@ -154,9 +154,6 @@ class LockTimes:
             tmp.unlink(missing_ok=True)
             raise
 
-    def idle_seconds(self) -> float:
-        return LONG_IDLE_SECONDS if self.is_long() else IDLE_SECONDS
-
     def told(self) -> dict:
         """What a client learns with its unlock."""
         long = self.is_long()
@@ -305,12 +302,13 @@ class FailureLedger:
 
 
 class _Unlock:
-    __slots__ = ("device_key", "stamp", "last", "closers")
+    __slots__ = ("device_key", "stamp", "last", "long", "closers")
 
-    def __init__(self, device_key: str, stamp: str | None, last: float):
+    def __init__(self, device_key: str, stamp: str | None, last: float, long: bool):
         self.device_key = device_key
         self.stamp = stamp
         self.last = last
+        self.long = long  # as it was set when this was issued
         self.closers: dict[int, Callable[[], None]] = {}
 
 
@@ -349,10 +347,12 @@ class UnlockBook:
         if entry is not None:
             out.extend(entry.closers.values())
 
-    def _idle(self) -> float:
-        return IDLE_SECONDS if self._times is None else self._times.idle_seconds()
+    def _long(self) -> bool:
+        return self._times is not None and self._times.is_long()
 
-    def _is_live(self, entry: _Unlock, stamp: str | None, now: float, idle: float) -> bool:
+    def _is_live(self, entry: _Unlock, stamp: str | None, now: float, long: bool) -> bool:
+        # Turned on, the longer time is for unlocks made since; turned off, it is for none.
+        idle = LONG_IDLE_SECONDS if long and entry.long else IDLE_SECONDS
         return (
             stamp is not None
             and entry.stamp == stamp
@@ -361,21 +361,21 @@ class UnlockBook:
 
     def issue(self, device_key: str) -> str:
         token = secrets.token_urlsafe(32)
-        stamp = self._password.stamp()
+        stamp, long = self._password.stamp(), self._long()
         with self._lock:
-            self._tokens[token] = _Unlock(device_key, stamp, self._clock())
+            self._tokens[token] = _Unlock(device_key, stamp, self._clock(), long)
         return token
 
     def valid(self, token: str | None, device_key: str) -> bool:
         if token is None:
             return False
-        stamp, idle = self._password.stamp(), self._idle()
+        stamp, long = self._password.stamp(), self._long()
         closers: list[Callable[[], None]] = []
         with self._lock:
             entry = self._tokens.get(token)
             if entry is None:
                 return False
-            ok = self._is_live(entry, stamp, self._clock(), idle) and hmac.compare_digest(
+            ok = self._is_live(entry, stamp, self._clock(), long) and hmac.compare_digest(
                 entry.device_key.encode(), device_key.encode()
             )
             if not ok:  # expired, stale or presented by another device: it is dead
@@ -388,17 +388,30 @@ class UnlockBook:
 
         Not bound to a device: callers that need that use `valid`.
         """
-        stamp, idle = self._password.stamp(), self._idle()
+        stamp, long = self._password.stamp(), self._long()
         with self._lock:
             entry = self._tokens.get(token)
             if entry is None:
                 return False
             now = self._clock()
             # An idle-expired or stale token stays dead; only `valid`/`sweep` drop it.
-            if not self._is_live(entry, stamp, now, idle):
+            if not self._is_live(entry, stamp, now, long):
                 return False
             entry.last = now
             return True
+
+    def live(self, token: str) -> bool:
+        """Whether the token holds, for what is no use of it. Not bound to a device, as `touch`."""
+        stamp, long = self._password.stamp(), self._long()
+        with self._lock:
+            entry = self._tokens.get(token)
+            return entry is not None and self._is_live(entry, stamp, self._clock(), long)
+
+    def lengthen(self, token: str) -> None:
+        """The unlock that turned the longer time on gets it at once."""
+        with self._lock:
+            if entry := self._tokens.get(token):
+                entry.long = True
 
     def revoke(self, token: str) -> None:
         closers: list[Callable[[], None]] = []
@@ -443,11 +456,11 @@ class UnlockBook:
         return unwatch
 
     def sweep(self) -> None:
-        stamp, idle = self._password.stamp(), self._idle()
+        stamp, long = self._password.stamp(), self._long()
         closers: list[Callable[[], None]] = []
         with self._lock:
             now = self._clock()
-            for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now, idle)]:
+            for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now, long)]:
                 self._drop_locked(token, closers)
         self._fire(closers)
 

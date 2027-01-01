@@ -159,6 +159,7 @@ export class ShellLink {
   private unlock: string | undefined;
   private ownLoss = false;
   private returnedAt: number | null = null;
+  private tokenGone = false;
 
   /** `unlock` is the host's unlock token when the link is made, so the first loss is seen as one. */
   constructor(private readonly deps: ShellLinkDeps, unlock?: string) {
@@ -203,14 +204,17 @@ export class ShellLink {
   }
 
   /** The app is back. What was lost in the background is attached again without asking: a drop that is known, or one
-   * that the phone tells only now. Once, so a computer that is away brings the Reconnect button. */
-  appReturned(): void {
+   * that the phone tells only now. Once, so a computer that is away brings the Reconnect button. Not when the unlock
+   * went meanwhile: that is asked for on a tap. `token`: as it is now, which may be news here. */
+  appReturned(token: string | undefined): void {
+    this.unlockChanged(token);
+    if (this.tokenGone) return;
     if (this.phase === 'dropped') this.attach();
     else this.returnedAt = this.deps.now();
   }
 
   private attachedOnReturn(): boolean {
-    const just = this.returnedAt !== null && this.deps.now() - this.returnedAt < RETURN_WINDOW_MS;
+    const just = !this.tokenGone && this.returnedAt !== null && this.deps.now() - this.returnedAt < RETURN_WINDOW_MS;
     this.returnedAt = null;
     if (just) this.attach();
     return just;
@@ -222,7 +226,9 @@ export class ShellLink {
   unlockChanged(token: string | undefined): void {
     const lost = this.unlock !== undefined && token === undefined;
     this.unlock = token;
+    if (lost) this.tokenGone = true;
     if (token !== undefined) {
+      this.tokenGone = false;
       this.ownLoss = false;
       if (this.phase === 'locked') this.attach();
       return;

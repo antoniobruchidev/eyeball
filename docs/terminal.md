@@ -235,7 +235,8 @@ An unlock counts for one server: the manager and each repo ask once. The
 phone app does this for you: you enter the password once for a computer and all
 its running repos. An unlock ends after:
 
-- 10 minutes without terminal activity
+- 10 minutes without terminal activity. Looking at a terminal is none, and neither
+  is a window that connects again by itself
 - the page hidden for 30 seconds, in the browser
 - the app going to the background, on the phone
 - a page reload, or **Lock now** at the top of the page

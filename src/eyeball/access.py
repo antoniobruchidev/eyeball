@@ -459,11 +459,15 @@ def install_access_routes(
         _owner_only(request, "the terminal lock")
         return {"long": lock.times.is_long()}
 
-    @app.put("/api/terminal/lock-times", dependencies=locked)
-    def set_lock_times(body: LockTimesBody, request: Request):
+    @app.put("/api/terminal/lock-times", dependencies=[Depends(_from_the_dashboard)])
+    def set_lock_times(
+        body: LockTimesBody, request: Request, unlock: str | None = Depends(_action_unlock_required)
+    ):
         """For every server of this host, and every device."""
         _owner_only(request, "the terminal lock")
         lock.times.set_long(body.long)
+        if body.long and unlock is not None:
+            lock.book.lengthen(unlock)
         return {"long": body.long, **lock.times.told()}
 
     @app.post(

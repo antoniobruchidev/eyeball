@@ -139,9 +139,11 @@ GATED = [
     ("POST", "/api/devices/x/allow", {"name": "New"}),
     ("POST", "/api/devices/x/clear-lockout", None),
     ("POST", "/api/tokens/owner/rotate", None),
+    ("PUT", "/api/terminal/lock-times", {"long": True}),
 ]
 UNGATED = [
     ("GET", "/api/repos", None),
+    ("GET", "/api/terminal/lock-times", None),
     ("GET", "/api/devices", None),
     ("POST", "/api/devices/x/deny", None),
     ("DELETE", "/api/devices/x", None),

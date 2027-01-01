@@ -200,12 +200,12 @@ def test_unlock_then_ticket_and_attach_work(client, gate, lock, admit):
     lock.book.touch = lambda token: (touched.append(token), real_touch(token))
     r = client.post(f"/api/terminal/sessions/{session_id}/ticket", headers=headers)
     assert r.status_code == 200
-    assert touched == [body["token"]]  # a ticket is activity
+    assert touched == []  # attaching is no activity
     ticket = r.json()["ticket"]
     with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
         socket.send_bytes(b"echo remote-ok\n")
         _read_until(socket, b"remote-ok")
-    assert len(touched) >= 2 and set(touched) == {body["token"]}  # so is input
+    assert touched and set(touched) == {body["token"]}  # input is
 
 
 def test_a_ticket_dies_with_its_unlock(client, gate, lock, admit):
@@ -655,6 +655,30 @@ def test_a_dead_unlock_cannot_type_before_the_sweep(client, gate, lock, admit, h
         socket.send_bytes(b"echo too-late\n")
         assert _close_code(socket) == api.TERMINAL_LOCKED_CODE
     assert written == []
+
+
+def test_coming_back_by_itself_is_no_use_of_the_unlock(client, gate, lock, admit):
+    """A page that loses its connection again and again, with nobody there, must lock."""
+    clock = FakeClock()
+    lock.book = termlock.UnlockBook(lock.password, clock=clock)
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    issued = clock.now
+    lock.book.touch(headers[access.UNLOCK_HEADER])
+
+    def come_back():
+        return client.post(f"/api/terminal/sessions/{session_id}/ticket", headers=headers)
+
+    for _ in range(2):
+        clock.now += 250
+        ticket = come_back().json()["ticket"]
+        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
+            socket.send_text('{"resize": {"cols": 90, "rows": 30}}')
+            socket.receive()
+    clock.now = issued + termlock.IDLE_SECONDS + 1
+    r = come_back()
+    assert (r.status_code, r.json()) == (403, LOCKED)
 
 
 def test_config_reports_terminal_lock(client, gate, lock, admit, eyeball_dir):

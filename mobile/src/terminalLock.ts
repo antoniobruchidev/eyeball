@@ -217,17 +217,21 @@ export class TerminalLockState {
       // A clock that was set back counts as too long.
       const away = Date.now() - this.awaySince;
       this.awaySince = null;
-      this.lockAfter(away < 0 ? Infinity : away);
+      this.lockAfter(away < 0 ? Infinity : away, true);
     }
-    if (state !== 'background' || this.prompting > 0) return;
-    this.epoch += 1;
+    if (state !== 'background') return;
+    // Also behind a prompt, which the owner can leave open and go away.
     this.awaySince ??= Date.now();
+    if (this.prompting > 0) return;
+    this.epoch += 1;
     this.lockAfter(0);
   }
 
-  /** Locks what may not stay open after `away` ms in the background. A typed password stays only as long as its host. */
-  private lockAfter(away: number): void {
-    const over = [...this.tokens].filter(([, held]) => away >= held.backgroundMs);
+  /** Locks what may not stay open after `away` ms in the background. A typed password stays only as long as its host.
+   * `returned`: what locks at once has done so, unless that background was only a prompt's. */
+  private lockAfter(away: number, returned = false): void {
+    const over = [...this.tokens].filter(([, held]) => away >= held.backgroundMs && !(returned && held.backgroundMs === 0));
+    if (returned && !over.length) return;
     for (const [key, { conn, token }] of over) {
       this.tokens.delete(key);
       this.deps.lockServer(conn, token).catch(() => {});

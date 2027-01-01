@@ -373,3 +373,24 @@ def test_a_times_file_that_is_not_understood_is_the_short_time(tmp_path, text):
     path = tmp_path / "terminal_lock.json"
     path.write_bytes(text if isinstance(text, bytes) else text.encode())
     assert not termlock.LockTimes(path).is_long()
+
+
+def test_turning_the_longer_unlock_on_leaves_the_open_unlocks_as_they_are(tmp_path):
+    clock, times, book = _timed(tmp_path)
+    other, own = book.issue("other"), book.issue("own")
+    times.set_long(True)
+    book.lengthen(own)
+    clock.now = 601
+    assert not book.valid(other, "other")
+    assert book.valid(own, "own")
+    times.set_long(False)
+    assert not book.valid(own, "own")
+
+
+def test_live_says_whether_a_token_holds_and_counts_as_no_use(tmp_path):
+    _, clock, book = _book(tmp_path)
+    tok = book.issue("d")
+    clock.now = 400
+    assert book.live(tok) and not book.live("nope")
+    clock.now = 601
+    assert not book.live(tok)

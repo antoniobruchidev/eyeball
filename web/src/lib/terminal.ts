@@ -6,13 +6,17 @@ const DASHBOARD_HEADERS = {
   'x-eyeball-dashboard': '1',
 }
 
+/** The server answered no: asking again would change nothing. */
+export class RefusedError extends Error {}
+
 async function json<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
     // The server says this client is locked: whatever token we hold is dead.
     if (isLockedResponse(body)) { lock(); throw new LockedError(body.detail) }
-    throw new Error(body.detail ?? 'request failed')
+    const detail = body.detail ?? 'request failed'
+    throw response.status < 500 ? new RefusedError(detail) : new Error(detail)
   }
   return response.json() as Promise<T>
 }
