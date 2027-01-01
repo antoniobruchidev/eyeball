@@ -296,6 +296,10 @@ iPhones you registered with Expo. For buzzes, add push credentials once
 (`eas credentials`: an APNs key for iOS, an FCM V1 key for Android) before you
 build.
 
+The APK for everybody is built with `--profile public --platform android`. It
+follows an update channel of its own, `public`, so what you send to `preview` to try
+it never reaches it.
+
 ### Development
 
 Inside `mobile/`:

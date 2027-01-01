@@ -29,7 +29,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `installing.md` — Guide to the install command: supported systems, each question of setup, upgrading, going back (also to 0.1.0), uninstalling, what is written where, and how safe it is. <!--hash:c28ba67c-->
 - `interactive-commands.md` — Guide to interactive commands such as sudo or ssh prompts that Claude, in a terminal tab or a chat, hands to the owner's dashboard terminal instead of printing them. <!--hash:c099d478-->
 - `manager.md` — Guide to the repo manager: installing it, adding and running repos, machine and repo settings, access from other devices, and moving existing services. <!--hash:7e5384a4-->
-- `mobile-app.md` — Guide to the phone app: connecting a computer with one scan or a single repo, For you and Repos, starting and stopping repos, chats, terminal, tablets, the unlock, coming from 1.0, and builds. <!--hash:5a2ddcbc-->
+- `mobile-app.md` — Guide to the phone app: connecting a computer with one scan or a single repo, For you and Repos, starting and stopping repos, chats, terminal, tablets, the unlock, coming from 1.0, and builds. <!--hash:ced075de-->
 - `phone-and-claude.md` — Guide to following Claude and Codex from the phone: the chats of the dashboard, a Claude in a terminal, permission questions, replies read aloud, buzzes, and the hooks behind the terminal's chat. <!--hash:fe39d503-->
 - `remote-access.md` — Guide to remote access: binding beyond loopback, the machine's one owner token, approving devices, allowed host names, pairing phones and tunnels. <!--hash:c93fda63-->
 - `screener.md` — Guide to the screener, a Claude session that pre-checks selected tasks by opening their URLs and reporting results, including batch order and statuses. <!--hash:74f798b1-->
@@ -127,7 +127,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `LICENSE.md` — PolyForm Noncommercial 1.0.0 licence for the phone app in mobile/: use, build and change it for noncommercial purposes only. <!--hash:945c704b-->
 - `app.config.js` — Expo config that wires the Google services file for Android builds from an environment variable or a gitignored local copy. <!--hash:540514c9-->
 - `app.json` — Expo app configuration for the Eyeball mobile app: bundle IDs, permissions, plugins, EAS project and update settings. <!--hash:f8609db6-->
-- `eas.json` — EAS build profile for the mobile app; defines the internal preview build producing an Android APK on the preview channel. <!--hash:fafaad17-->
+- `eas.json` — EAS build profile for the mobile app; defines the internal preview build producing an Android APK on the preview channel. <!--hash:d30ce5ae-->
 - `jest.config.js` — Jest configuration for the mobile app using the jest-expo preset and the @/ alias mapped to src. <!--hash:848e5156-->
 - `package.json` — npm manifest for the Eyeball Expo mobile app: pinned Expo SDK and native dependencies, plus start, test and typecheck scripts. <!--hash:88bc1df3-->
 - `tsconfig.json` — TypeScript config for the mobile app, extending Expo's base with strict mode, Jest and Node types, and the @ alias. <!--hash:63eaf295-->
@@ -232,7 +232,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `RouteChips.tsx` — Horizontal row of page-route filter chips that narrows the queue to chosen routes, with an All chip to clear. <!--hash:4058df68-->
 - `ServersContext.test.tsx` — Tests connected computers and repos as a whole: one device per scan, rotated tokens, restarts and moved repos. <!--hash:7c64d8f7-->
 - `ServersContext.tsx` — Context provider for the paired computers and repos: polling, summaries, selection, adding and removing. <!--hash:6f4f2e26-->
-- `ShellView.tsx` — One shell session: the bundled xterm page in a web view over the terminal socket, with the key bar, lock overlay and reconnect. <!--hash:c382a849-->
+- `ShellView.tsx` — One shell session: the bundled xterm page in a web view over the terminal socket, with the key bar, lock overlay and reconnect. <!--hash:c26aafa1-->
 - `Sidebar.tsx` — The two lists beside the page, on a tablet. <!--hash:372b7234-->
 - `TabScreen.tsx` — One of the two lists as a screen of its own. <!--hash:68cd3314-->
 - `TaskFiles.tsx` — Mobile list of the files behind a check, declared and undeclared, shown to the owner only. <!--hash:ac5f4e7d-->
@@ -244,7 +244,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `agentChats.ts` — Small rules about chats: their names and lines, which ids are chats, and what is forgotten with the unlock. <!--hash:f5c9d6e3-->
 - `answers.test.ts` — Tests that an answer to a question goes out once. <!--hash:f0c266c6-->
 - `answers.ts` — Keeps the answers given on this phone in memory, so that no question is answered twice. <!--hash:1de1fbf7-->
-- `api.test.ts` — Tests the mobile API client: base URL building, task listing headers, mapping 401s and login redirects to unauthorized, and the terminal and voice flags. <!--hash:3c68c54e-->
+- `api.test.ts` — Tests the mobile API client: base URL building, task listing headers, mapping 401s and login redirects to unauthorized, and the terminal and voice flags. <!--hash:68dbefd5-->
 - `api.ts` — Mobile HTTP client for a repo's server: checks, verdicts, inbox, terminal chat, questions, terminals and devices, with timeouts, typed error kinds, device secrets, and the terminal and voice flags read from its config. <!--hash:5786ff37-->
 - `ask.test.ts` — Tests how a question's input becomes a card with nothing left out, and when Allow is possible. <!--hash:c2103009-->
 - `ask.ts` — Rules of the question card: what Claude wants by the shape of its input, the answers, and when only Deny is possible. <!--hash:bc937707-->
@@ -357,8 +357,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tapRoute.ts` — Opens a page from a tapped buzz or an old address so that Back leads to For you. <!--hash:fbe618d3-->
 - `terminalHtml.generated.ts` — Generated self-contained terminal page (xterm bundled) loaded by shell views; rebuilt by npm run build:terminal. <!--hash:12e496a0-->
 - `terminalHtml.test.ts` — Tests the generated terminal page is up to date with its sources. <!--hash:7930afaa-->
-- `terminalLock.test.ts` — Tests the phone's terminal unlock logic: a computer or a host at once, rejected passwords, lockout and the no-screen-lock refusal. <!--hash:9aec1f08-->
-- `terminalLock.ts` — Phone-side terminal unlock logic: one password for a computer's manager and running repos or a single repo's host, with the tokens in memory only. <!--hash:d580bb48-->
+- `terminalLock.test.ts` — Tests the phone's terminal unlock logic: a computer or a host at once, rejected passwords, lockout and the no-screen-lock refusal. <!--hash:bcc67793-->
+- `terminalLock.ts` — Phone-side terminal unlock logic: one password for a computer's manager and running repos or a single repo's host, with the tokens in memory only. <!--hash:37a2cff7-->
 - `terminalSessions.test.ts` — Tests selection of live agent terminal sessions and their tab labels. <!--hash:7a9587a3-->
 - `terminalSessions.ts` — Filters live agent terminal sessions, says whether Claude runs in one, and builds their labels. <!--hash:3e7a74fc-->
 - `theme.test.ts` — Tests the contrast of the app's colours, light and dark. <!--hash:729fabb3-->
