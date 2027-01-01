@@ -16,19 +16,20 @@ export function useGiven(repo: string, question: string): Given | undefined {
 
 const WORDS: Record<string, string> = { already_answered: 'Already answered.', terminal_only: TERMINAL_ONLY, cut: TOO_LONG };
 
-function failed(e: unknown): Given {
+function failed(e: unknown, words: Record<string, string>): Given {
   const at = Date.now();
   // Whether it was lost on the way there or on the way back is not to be told.
   if (isApiError(e, 'unreachable')) return { kind: 'unknown', at };
   if (isApiError(e, 'locked') && e.lockReason === 'locked') {
-    return { kind: 'refused', at, reason: 'locked', text: 'The terminal was locked again, so nothing was answered.' };
+    return { kind: 'refused', at, reason: 'locked', text: words.locked ?? 'The terminal was locked again, so nothing was answered.' };
   }
   const reason = isApiError(e) ? e.reason ?? e.lockReason ?? null : null;
-  return { kind: 'refused', at, reason, text: (reason && WORDS[reason]) || `Not answered: ${describeError(e)}` };
+  return { kind: 'refused', at, reason, text: (reason && words[reason]) || `Not answered: ${describeError(e)}` };
 }
 
-/** Gives one answer to one question, and never by itself a second time. Null if one is on its way or was taken. */
-export async function give(repo: string, question: string, send: () => Promise<void>): Promise<Given | null> {
+/** Gives one answer to one question, and never by itself a second time. Null if one is on its way or was taken.
+ * `words`: what is said of a refusal, by its reason. */
+export async function give(repo: string, question: string, send: () => Promise<void>, words: Record<string, string> = WORDS): Promise<Given | null> {
   const id = idOf(repo, question);
   const before = answers.get(id)?.kind;
   if (before === 'sending' || before === 'answered') return null;
@@ -38,6 +39,6 @@ export async function give(repo: string, question: string, send: () => Promise<v
     await send();
     return put({ kind: 'answered', at: Date.now() });
   } catch (e) {
-    return put(failed(e));
+    return put(failed(e, words));
   }
 }

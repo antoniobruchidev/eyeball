@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type StyleProp, type TextStyle } from 'react-native';
 import { answerQuestion, hideQuestion, isApiError, type Answer, type Question } from './api';
 import { give, useGiven } from './answers';
-import { answersOf, cardOf, measured, NOTHING, sawEnd, scrolledTo, SETTLE_MS, tapCounts, toolName, type Box, type Choice, type Picked } from './ask';
-import { drawingOf, textOf, type Block, type Drawing, type DrawnChoice } from './drawing';
+import { answersOf, cardOf, measured, NOTHING, sawEnd, scrolledTo, SETTLE_MS, tapCounts, toolName, type Ask, type Box, type CardView, type Choice, type Given, type Picked } from './ask';
+import { drawingOf, textOf, type Block, type Drawing, type DrawnChoice, type DrawnRules } from './drawing';
 import { useDraft } from './drafts';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
@@ -20,8 +20,136 @@ const SLOW_MS = 3000;
 /** Claude's own tools for asking, which the app has words for. */
 const ASKS: Record<string, string> = { AskUserQuestion: 'asks you something', ExitPlanMode: 'has a plan' };
 
-/** One permission question of Claude's, with its answers. A wrong "Allow" runs a command on the owner's computer: what
- * is shown and allowed is decided in ask.ts. `moved` changes whenever what holds the card moves it. */
+/** What "Send" and "Deny" are, and what they send. `yesBody` null: not all is answered. */
+export interface Answers<B> { yes: string; no: string; yesBody: B | null; noBody: B }
+
+/** The card of one question, whoever asks it: what is shown and allowed is decided by `view` (`cardOf`), and a tap
+ * counts only for what has stood still. `moved` changes whenever what holds the card moves it. */
+export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = false, unknown = false, changed = [], moved, answers, send, field, always = null, onUnlock, onTerminal, onPutAway }: {
+  /** The repo's key. */
+  repo: string;
+  /** The question's. */
+  id: string;
+  title: string;
+  /** The tool, where the title leads up to it. */
+  tool?: string | null;
+  view: Exclude<CardView, { kind: 'gone' }>;
+  /** What is drawn is only a part of it. */
+  cut?: boolean;
+  /** An answer may or may not have arrived: the buttons stay, off until it is known. */
+  unknown?: boolean;
+  /** What else, if it changes, makes this another card to a finger. */
+  changed?: string[];
+  moved: number;
+  answers: (ask: Ask, picked: Picked[]) => Answers<B>;
+  /** What became of it; null if nothing was sent. */
+  send: (body: B) => Promise<Given | null>;
+  /** What stands above the answers. */
+  field?: (busy: boolean) => ReactNode;
+  /** A second way to say yes, shown in a step of its own. */
+  always?: (DrawnRules & { body: B }) | null;
+  onUnlock: () => void;
+  onTerminal?: () => void;
+  onPutAway?: () => void;
+}) {
+  const colors = useColors();
+  const [picked, setPicked] = useDraft<Picked[]>(repo, `answer ${id}`, NONE);
+  const [seen, setSeen] = useState('');
+  /** For which question, at which place, the rules are open. */
+  const [opened, setOpened] = useState('');
+  const rulesOpen = opened === `${id} ${moved}`;
+  useLayoutEffect(() => { if (view.kind !== 'open') setOpened(''); }, [view.kind]);
+
+  const loading = view.kind === 'loading';
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!loading) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, [loading, id]);
+
+  // What a tap is for: this question, in this state, at this place.
+  const key = [id, view.kind, ...(view.kind === 'open' ? [view.allow, view.deny, view.note] : []), ...changed].join(' ');
+  const still = useRef({ key: '', stillSince: 0 });
+  const down = useRef<{ key: string; at: number } | null>(null);
+  const place = useRef({ size: '', at: '' });
+  useLayoutEffect(() => { still.current = { key, stillSince: Date.now() }; }, [key, moved]);
+  const moves = () => { still.current = { ...still.current, stillSince: Date.now() }; };
+  const onPressIn = () => { down.current = { key: still.current.key, at: Date.now() }; };
+  const tapped = (act: () => void) => () => {
+    // A screen reader presses without a finger.
+    const from = down.current ?? { key: still.current.key, at: Date.now() };
+    down.current = null;
+    if (tapCounts(from, still.current)) act();
+  };
+
+  const answer = async (body: B) => {
+    if ((await send(body))?.kind === 'answered') setPicked(NONE);
+  };
+
+  const button = (words: string, body: B | null, tone: 'go' | 'plain', on: boolean) => (
+    <Button wide title={words} tone={tone} disabled={!on} onPressIn={onPressIn} onPress={tapped(() => { if (on && body) void answer(body); })} />
+  );
+  const note = view.kind !== 'loading' && view.note;
+
+  return (
+    <View testID="question" style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+      onLayout={({ nativeEvent: { layout: { x, y, width, height } } }) => {
+        const now = { at: `${x} ${y} ${width}`, size: `${x} ${y} ${width} ${height}` };
+        if (place.current.size !== '' && place.current.size !== now.size) moves();
+        // It grows with its own rules, which does not close them.
+        if (place.current.at !== '' && place.current.at !== now.at) setOpened('');
+        place.current = now;
+      }}>
+      <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.title, { color: colors.text }]}>{title}</Text>
+      {name !== null && <Framed name="tool" text={name} lines={1} />}
+      {view.kind === 'open' && <Above drawing={view.drawing} />}
+      {view.kind === 'open' && <What key={id} drawing={view.drawing} part={cut} onMove={moves} seen={seen === id} onSeen={(yes) => setSeen(yes ? id : '')} picked={picked} onPick={setPicked} off={!view.allow} />}
+      {loading && <Text style={[styles.text, { color: colors.muted }]}>Asking the computer what it is…</Text>}
+      {loading && slow && onTerminal && <Button title="Open the terminal" onPress={onTerminal} />}
+      {note && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.text }]}>{note}</Text>}
+      {view.kind === 'locked' && <Button title="Unlock to see and answer" tone="go" onPress={onUnlock} />}
+      {view.kind === 'open' && (() => {
+        const { drawing: { ask }, allow, deny, busy, offer } = view;
+        const { yes, no, yesBody, noBody } = answers(ask, picked);
+        // Off, but still there, where only something of the moment is in the way.
+        const offers = offer && (allow || busy || deny || unknown);
+        const ready = allow && (ask.kind === 'options' || seen === id);
+        return (
+          <>
+            {busy && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.muted }]}>Sending your answer…</Text>}
+            {field?.(busy)}
+            {(offers || deny) && (
+              <View style={styles.answers}>
+                {offers && button(yes, yesBody, 'go', ready && yesBody !== null)}
+                {button(no, noBody, 'plain', deny)}
+              </View>
+            )}
+            {offers && always && <Button title="Always allow..." disabled={!allow} onPress={() => { moves(); setOpened(rulesOpen ? '' : `${id} ${moved}`); }} />}
+            {offers && always && rulesOpen && (
+              <Rules rules={always}>{button('Always allow this', always.body, 'go', ready)}</Rules>
+            )}
+            {(onTerminal || onPutAway) && (
+              <View style={styles.ways}>
+                {view.terminal && onTerminal && <Button title="Open the terminal" onPress={onTerminal} />}
+                {onPutAway && (
+                  <Pressable onPressIn={onPressIn} onPress={tapped(onPutAway)} accessibilityRole="button" accessibilityLabel="Put away"
+                    accessibilityHint="Takes the card away. The question stays open in the terminal." style={styles.quiet}>
+                    <Text style={[styles.text, { color: colors.muted }]}>Put away</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </>
+        );
+      })()}
+    </View>
+  );
+}
+
+/** One permission question of Claude's in a terminal, with its answers. A wrong "Allow" runs a command on the owner's
+ * computer: what is shown and allowed is decided in ask.ts. */
 export function QuestionCard({ repo, conn, session, title, question: q, readAt, moved = 0, onUnlock, onTerminal, onChange, onSaid }: {
   /** The repo's key. */
   repo: string;
@@ -40,48 +168,21 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
   /** Something to say after the card has gone. */
   onSaid: (text: string) => void;
 }) {
-  const colors = useColors();
   const { state: lock } = useTerminalLock();
   const given = useGiven(repo, q.id);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a question keeps its input, though each reading brings a new object
   const drawing = useMemo(() => q.input && drawingOf(q.tool, q.input), [q.id, q.input === null]);
   const view = cardOf(q, { unlocked: lock.tokenFor(conn) !== undefined, given, readAt, drawing });
-  const [picked, setPicked] = useDraft<Picked[]>(repo, `answer ${q.id}`, NONE);
-  const [seen, setSeen] = useState('');
-
-  const loading = view.kind === 'loading';
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    setSlow(false);
-    if (!loading) return;
-    const timer = setTimeout(() => setSlow(true), SLOW_MS);
-    return () => clearTimeout(timer);
-  }, [loading, q.id]);
-
-  // What a tap is for: this question, in this state, at this place.
-  const key = [q.id, view.kind, ...(view.kind === 'open' ? [view.allow, view.deny, view.note] : [])].join(' ');
-  const still = useRef({ key: '', stillSince: 0 });
-  const down = useRef<{ key: string; at: number } | null>(null);
-  const place = useRef('');
-  useLayoutEffect(() => { still.current = { key, stillSince: Date.now() }; }, [key, moved]);
-  const moves = () => { still.current = { ...still.current, stillSince: Date.now() }; };
-  const onPressIn = () => { down.current = { key: still.current.key, at: Date.now() }; };
-  const tapped = (act: () => void) => () => {
-    // A screen reader presses without a finger.
-    const from = down.current ?? { key: still.current.key, at: Date.now() };
-    down.current = null;
-    if (tapCounts(from, still.current)) act();
-  };
 
   const answer = async (body: Answer) => {
     const token = lock.tokenFor(conn);
-    if (token === undefined) return;
+    if (token === undefined) return null;
     const result = await give(repo, q.id, () => answerQuestion(conn, session, q.id, body, token));
-    if (result === null) return;
-    if (result.kind === 'answered') setPicked(NONE);
+    if (result === null) return null;
     if (result.kind === 'refused' && result.reason === 'locked') lock.forget(conn, token);
     if (result.kind === 'refused' && result.reason === 'already_answered') onSaid(result.text);
     onChange();
+    return result;
   };
   const putAway = async () => {
     const token = lock.tokenFor(conn);
@@ -96,53 +197,46 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
   };
 
   if (view.kind === 'gone') return null;
-  const button = (words: string, body: Answer | null, tone: 'go' | 'plain', on: boolean) => (
-    <Button wide title={words} tone={tone} disabled={!on} onPressIn={onPressIn} onPress={tapped(() => { if (on && body) void answer(body); })} />
-  );
-  const note = view.kind !== 'loading' && view.note;
   const words = ASKS[q.tool] as string | undefined;
-  const tool = toolName(q.tool);
-
   return (
-    <View testID="question" style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
-      onLayout={({ nativeEvent: { layout: { x, y, width, height } } }) => {
-        const now = `${x} ${y} ${width} ${height}`;
-        if (place.current !== '' && place.current !== now) moves();
-        place.current = now;
-      }}>
-      <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.title, { color: colors.text }]}>{`${title} ${words ?? 'wants to use'}`}</Text>
-      {!words && <Framed name="tool" text={tool.text} lines={1} />}
-      {view.kind === 'open' && <What key={q.id} drawing={view.drawing} part={q.cut} onMove={moves} seen={seen === q.id} onSeen={(yes) => setSeen(yes ? q.id : '')} picked={picked} onPick={setPicked} off={!view.allow} />}
-      {loading && <Text style={[styles.text, { color: colors.muted }]}>Asking the computer what it is…</Text>}
-      {loading && slow && <Button title="Open the terminal" onPress={onTerminal} />}
-      {note && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.text }]}>{note}</Text>}
-      {view.kind === 'locked' && <Button title="Unlock to see and answer" tone="go" onPress={onUnlock} />}
-      {view.kind === 'open' && (() => {
-        const { drawing: { ask }, allow, deny, busy, offer } = view;
+    <AskCard repo={repo} id={q.id} title={`${title} ${words ?? 'wants to use'}`} tool={words ? null : toolName(q.tool).text} view={view} cut={q.cut} moved={moved}
+      unknown={given?.kind === 'unknown' && q.answerable}
+      answers={(ask, picked): Answers<Answer> => {
         const [yes, no] = ask.kind === 'options' ? ['Send', 'Deny'] : ask.kind === 'plan' ? ['Approve', 'Keep planning'] : ['Allow once', 'Deny'];
-        const answers = ask.kind === 'options' ? answersOf(ask.questions, picked) : null;
-        const body: Answer | null = ask.kind === 'options' ? answers && { answers } : { allow: true };
-        // Off, but still there, where only something of the moment is in the way.
-        const offers = offer && (allow || busy || deny || (given?.kind === 'unknown' && q.answerable));
-        return (
-          <>
-            {busy && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.muted }]}>Sending your answer…</Text>}
-            {(offers || deny) && (
-              <View style={styles.answers}>
-                {offers && button(yes, body, 'go', allow && body !== null && (ask.kind === 'options' || seen === q.id))}
-                {button(no, { allow: false }, 'plain', deny)}
-              </View>
-            )}
-            <View style={styles.ways}>
-              {view.terminal && <Button title="Open the terminal" onPress={onTerminal} />}
-              <Pressable onPressIn={onPressIn} onPress={tapped(() => void putAway())} accessibilityRole="button" accessibilityLabel="Put away"
-                accessibilityHint="Takes the card away. The question stays open in the terminal." style={styles.quiet}>
-                <Text style={[styles.text, { color: colors.muted }]}>Put away</Text>
-              </Pressable>
-            </View>
-          </>
-        );
-      })()}
+        const chosen = ask.kind === 'options' ? answersOf(ask.questions, picked) : null;
+        return { yes, no, yesBody: ask.kind === 'options' ? chosen && { answers: chosen } : { allow: true }, noBody: { allow: false } };
+      }}
+      send={answer} onUnlock={onUnlock} onTerminal={onTerminal} onPutAway={() => void putAway()} />
+  );
+}
+
+/** Where a command runs, if not in the chat's folder, and why it is asked. */
+function Above({ drawing: { folder, why } }: { drawing: Drawing }) {
+  const colors = useColors();
+  return (
+    <>
+      {folder && (
+        <Text testID="folder" selectable style={[styles.text, { color: colors.text }]}>Runs in <Said parts={folder} style={styles.mono} color={colors.text} /></Text>
+      )}
+      {why && (
+        <View style={styles.piece}>
+          <Text style={[styles.label, { color: colors.muted }]}>Why this is asked:</Text>
+          <View style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}><Said parts={why} style={styles.text} color={colors.text} /></View>
+        </View>
+      )}
+    </>
+  );
+}
+
+/** The exact rules of "always", and where they are kept, above the button that sets them. */
+function Rules({ rules: { rules, saved, whole }, children }: { rules: DrawnRules; children: ReactNode }) {
+  const colors = useColors();
+  return (
+    <View style={styles.choice}>
+      <Text style={[styles.text, { color: colors.text }]}>Allows this, and from now on without a question:</Text>
+      {rules.map((r, i) => <View key={i} style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}><Raw parts={r} /></View>)}
+      <Text style={[styles.text, { color: colors.muted }]}>Saved <Said parts={saved} style={styles.text} color={colors.muted} />.</Text>
+      {whole ? children : <Text style={[styles.text, { color: colors.text }]}>Too long to show all of it here. Set it on the computer.</Text>}
     </View>
   );
 }

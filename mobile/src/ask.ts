@@ -30,12 +30,14 @@ function fieldsOf(input: Record<string, unknown>, shown: string[] = []): Field[]
 /** The fields of `of` among `names` that are what they should be, so that a card has a place for them. */
 const fitting = (of: Record<string, unknown>, names: string[], fits: (v: unknown) => boolean) => names.filter((n) => fits(of[n]));
 
-function choicesOf(input: Record<string, unknown>): Choice[] | null {
+/** `bare`: a question may come without options, and takes own words only. */
+function choicesOf(input: Record<string, unknown>, bare: boolean): Choice[] | null {
   if (!Array.isArray(input.questions) || input.questions.length === 0) return null;
   const out: Choice[] = [];
   for (const q of input.questions as Record<string, unknown>[]) {
-    if (!isText(q?.question) || !Array.isArray(q.options)) return null;
-    const options = (q.options as Record<string, unknown>[]).map((o) => (isText(o?.label) && o.label.trim() !== ''
+    const listed = bare && q?.options === undefined ? [] : q?.options;
+    if (!isText(q?.question) || !Array.isArray(listed)) return null;
+    const options = (listed as Record<string, unknown>[]).map((o) => (isText(o?.label) && o.label.trim() !== ''
       ? { label: o.label, description: isText(o.description) ? o.description : '', preview: isText(o.preview) ? o.preview : '',
         more: fieldsOf(o, ['label', ...fitting(o, ['description', 'preview'], isText)]) } : null));
     if (options.includes(null)) return null;
@@ -45,6 +47,20 @@ function choicesOf(input: Record<string, unknown>): Choice[] | null {
   // The answers go by the text of the question.
   return new Set(out.map((q) => q.question)).size === out.length ? out : null;
 }
+
+/** Null if there is none to read, and so none to approve. */
+export function planAsk(input: Record<string, unknown>): Ask | null {
+  return isText(input.plan) && input.plan.trim() !== '' ? { kind: 'plan', plan: input.plan, more: fieldsOf(input, ['plan']), allow: true } : null;
+}
+
+/** Null for questions that cannot be answered as they are. */
+export function optionsAsk(input: Record<string, unknown>, bare = false): Ask | null {
+  const questions = choicesOf(input, bare);
+  return questions && { kind: 'options', questions, more: fieldsOf(input, ['questions']), allow: true };
+}
+
+/** Every field by its name. */
+export const fieldsAsk = (input: Record<string, unknown>, allow: boolean): Ask => ({ kind: 'fields', fields: fieldsOf(input), allow });
 
 /** What Claude wants to do, by the shape of its input, and every field of it. A shape that is not known is shown field by field. */
 export function askOf(tool: string, input: Record<string, unknown>): Ask {
@@ -59,14 +75,8 @@ export function askOf(tool: string, input: Record<string, unknown>): Ask {
   if (tool === 'Write' && isText(i.file_path) && isText(i.content)) {
     return { kind: 'write', file: i.file_path, content: i.content, more: fieldsOf(i, ['file_path', 'content']), allow: true };
   }
-  if (tool === 'ExitPlanMode' && isText(i.plan) && i.plan.trim() !== '') {
-    return { kind: 'plan', plan: i.plan, more: fieldsOf(i, ['plan']), allow: true };
-  }
-  if (tool === 'AskUserQuestion') {
-    const questions = choicesOf(i);
-    if (questions) return { kind: 'options', questions, more: fieldsOf(i, ['questions']), allow: true };
-  }
-  return { kind: 'fields', fields: fieldsOf(i), allow: tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode' };
+  const own = tool === 'ExitPlanMode' ? planAsk(i) : tool === 'AskUserQuestion' ? optionsAsk(i) : null;
+  return own ?? fieldsAsk(i, tool !== 'AskUserQuestion' && tool !== 'ExitPlanMode');
 }
 
 /** Text from outside that could be written like words of the app: on one line, spelled out, and not long. */
@@ -111,9 +121,19 @@ export type CardView =
 export const TERMINAL_ONLY = 'Only in the terminal now.';
 export const TOO_LONG = 'Too long to show here: this is only a part of it. Allow it in the terminal.';
 
+/** The words that say where else a question can be answered, and who asks. */
+export interface CardWords { tooMuch: string; cannot: string; still: string }
+const IN_TERMINAL: CardWords = {
+  tooMuch: 'Too much to show here, so a part is left out. Deny it, or allow it in the terminal.',
+  cannot: 'This can not be shown here. Answer it in the terminal.',
+  still: 'Your answer may not have arrived: Claude still asks.',
+};
+
 /** What the card shows and allows. `readAt`: when the reading that listed the question began, so what the phone did
  * after that is not in it yet. `drawing`: all that the card draws of it, null without its input. */
-export function cardOf(q: Question, { unlocked, given, readAt, drawing }: { unlocked: boolean; given: Given | undefined; readAt: number; drawing: Drawing | null }): CardView {
+export function cardOf(q: Pick<Question, 'input' | 'cut' | 'answerable'> & Partial<Question>, { unlocked, given, readAt, drawing, words = IN_TERMINAL }: {
+  unlocked: boolean; given: Given | undefined; readAt: number; drawing: Drawing | null; words?: CardWords;
+}): CardView {
   const mine = given && (given.kind === 'sending' || given.at >= readAt) ? given : undefined;
   if (mine?.kind === 'answered' || (mine?.kind === 'refused' && mine.reason === 'already_answered')) return { kind: 'gone' };
   if (!unlocked) return { kind: 'locked', note: mine?.kind === 'refused' ? mine.text : null };
@@ -127,9 +147,9 @@ export function cardOf(q: Question, { unlocked, given, readAt, drawing }: { unlo
     : mine?.kind === 'refused' ? mine.text
     : closed ? TERMINAL_ONLY
     : cut ? TOO_LONG
-    : !whole ? 'Too much to show here, so a part is left out. Deny it, or allow it in the terminal.'
-    : !ask.allow ? 'This can not be shown here. Answer it in the terminal.'
-    : given?.kind === 'unknown' ? 'Your answer may not have arrived: Claude still asks.' : null;
+    : !whole ? words.tooMuch
+    : !ask.allow ? words.cannot
+    : given?.kind === 'unknown' ? words.still : null;
   return { kind: 'open', drawing, allow: still && !cut && shown, deny: still, busy: mine?.kind === 'sending', note, offer: shown && !cut, terminal: closed || cut || !shown };
 }
 
