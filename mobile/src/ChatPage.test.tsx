@@ -295,3 +295,21 @@ it.each([['t2', '1 more from other terminals'], ['c_1', '1 more from other chats
   await show(repo([item('i', { session_id: session })]));
   expect(words()).toContain(label);
 });
+
+it('a drag between two quick changes of height is the reader leaving the end', async () => {
+  const end = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+  await show();
+  const list = () => tree.root.findByType(FlatList).props;
+  const at = (offset: number, content: number) => ({ nativeEvent: { contentOffset: { y: offset }, layoutMeasurement: { height: 500 }, contentSize: { height: content } } });
+  act(() => { list().onLayout({ nativeEvent: { layout: { height: 500 } } }); list().onContentSizeChange(300, 2000); });
+  await pass(50);
+  act(() => { list().onScrollBeginDrag(at(1500, 2000)); list().onScroll(at(600, 2000)); });
+  end.mockClear();
+  act(() => { list().onContentSizeChange(300, 2100); });
+  act(() => { list().onScrollEndDrag(at(600, 2100)); });
+  await pass(1000);
+  act(() => { list().onContentSizeChange(300, 2200); });
+  await pass(1000);
+  expect(end).not.toHaveBeenCalled();
+  end.mockRestore();
+});

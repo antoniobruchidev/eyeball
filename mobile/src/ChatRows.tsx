@@ -23,10 +23,12 @@ interface Props {
   onPlay: (reply: ReplyItem) => void;
   /** The chat is over: a reply that is not done will not be. */
   over: boolean;
+  /** The chat is gone: nothing of it can be asked for. */
+  gone: boolean;
   background: ChatState['background'];
 }
 
-export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggle, onPlay, over, background }: Props) {
+export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggle, onPlay, over, gone, background }: Props) {
   const colors = useColors();
   switch (row.kind) {
     case 'user':
@@ -35,7 +37,7 @@ export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggl
       return (
         <View style={styles.reply}>
           <Markdown text={row.item.text} document copy={row.item.done || over} />
-          {row.item.done && <View style={styles.buttons}><Button title="Play" onPress={() => onPlay(row.item)} /></View>}
+          {row.item.done && !gone && <View style={styles.buttons}><Button title="Play" onPress={() => onPlay(row.item)} /></View>}
         </View>
       );
     case 'note':
@@ -52,10 +54,12 @@ export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggl
     case 'steps': {
       // By the actions, not by the row: a run that others join stays open.
       const keys = row.actions.map((a) => `g:${a.id}`);
-      const open = keys.some((k) => unfolded.has(k));
+      // Also open where one of them was, as one opened while it ran and then folded in.
+      const own = row.actions.map((a) => `a:${a.id}`);
+      const open = [...keys, ...own].some((k) => unfolded.has(k));
       return (
         <View style={styles.steps}>
-          <Fold label={stepsLine(row.actions)} open={open} onPress={() => onToggle(keys, !open)} />
+          <Fold label={stepsLine(row.actions)} open={open} onPress={() => onToggle(open ? [...keys, ...own] : keys, !open)} />
           {open && row.actions.map((a) => <Action key={a.id} action={a} open={unfolded.has(`a:${a.id}`)} onToggle={onToggle} background={background} />)}
         </View>
       );
@@ -65,7 +69,7 @@ export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggl
 
 /** A piece of one reply must not draw the others again: the view keeps the items that did not change. */
 function sameRow(a: Props, b: Props): boolean {
-  if (a.row.kind !== b.row.kind || a.over !== b.over || a.agentName !== b.agentName || a.onPlay !== b.onPlay) return false;
+  if (a.row.kind !== b.row.kind || a.over !== b.over || a.gone !== b.gone || a.agentName !== b.agentName || a.onPlay !== b.onPlay) return false;
   if (a.row.kind === 'steps' || a.row.kind === 'running') {
     if (a.unfolded !== b.unfolded || a.background !== b.background) return false;
   }

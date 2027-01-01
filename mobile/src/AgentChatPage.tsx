@@ -1,36 +1,28 @@
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { sendMessage, spokenReply, stopChat, takeBack, type ChatState, type ReplyItem } from './agentChatApi';
-import { notSent } from './agentChats';
-import { ApiError, describeError, isApiError, type InboxItem } from './api';
+import { FlatList, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { spokenReply, type ChatState, type ReplyItem } from './agentChatApi';
+import type { InboxItem } from './api';
+import { ChatComposer, useChatActions } from './ChatComposer';
 import { ChatQuestionCard } from './ChatQuestionCard';
 import { ChatRow } from './ChatRows';
 import { noticesOf, rowsOf, type Row } from './chatRows';
-import { voiceOffReason } from './claudeButton';
-import { ClaudeVoiceCard } from './ClaudeVoiceCard';
-import { readDraft, sendOnce, useDraft, useSending, writeDraft } from './drafts';
+import { ElsewhereBar } from './ElsewhereBar';
 import { KeyboardSpace } from './KeyboardSpace';
-import { Button, Card, IconButton } from './parts';
+import { Button, Card } from './parts';
 import { PlayerPanel, useStayAwake } from './PlayerPanel';
 import type { OpenRepo } from './RepoScreen';
 import { stateLine } from './repoStatus';
-import { repoHref } from './serverRoutes';
 import { useServers } from './ServersContext';
-import { useTerminalLock } from './TerminalLockContext';
 import { useColors } from './theme';
-import { draftField } from './typed';
 import { unlockErrorText } from './unlockText';
 import { useAgentChat } from './useAgentChat';
-import { useClaudeVoice, useTerminalFlags } from './useClaudeVoice';
+import { useClaudeVoice } from './useClaudeVoice';
 import { useFollowEnd } from './useFollowEnd';
 import { useItemCards } from './useItemCards';
 import { useReadAloud } from './useReadAloud';
 import { SEEN, useSeen } from './useSeen';
 import { visible } from './visible';
-
-/** The computer takes 64 KB. */
-const MAX_TEXT = 16_000;
 
 type Entry = Row | { kind: 'notice'; id: string; item: InboxItem };
 
@@ -52,6 +44,11 @@ export function AgentChatPage(props: Props) {
   known.current = chat.view.state?.agent_name ?? repo.status.chats?.find((c) => c.id === id)?.agent_name ?? known.current;
   const name = known.current ?? 'The agent';
   const why = chat.refusal && unlockErrorText({ kind: chat.refusal });
+  // With the unlock or the chat goes what stops a recording by hand, so it stops here. The take is kept.
+  const { state: voiced, stop } = spoken.voice;
+  const shut = chat.phase === 'locked' || chat.phase === 'gone' || chat.view.state?.status === 'ended';
+  const recording = voiced.kind === 'recording' && voiced.target.server === repo.key && voiced.target.session === id;
+  useEffect(() => { if (shut && recording) stop(); }, [shut, recording, stop]);
   return (
     <>
       {/* With the lock all of the chat goes, also what was unfolded here. */}
@@ -60,6 +57,7 @@ export function AgentChatPage(props: Props) {
           <Text style={[styles.name, { color: colors.text }]}>{name}</Text>
           {why && <Text accessibilityLiveRegion="polite" style={[styles.line, { color: colors.text }]}>{why}</Text>}
           <Button title="Unlock" tone="go" onPress={() => void spoken.unlock()} />
+          <ElsewhereBar repo={repo} session={id} />
         </View>
       ) : <Conversation {...props} name={name} chat={chat} spoken={spoken} />}
       {spoken.sheet}
@@ -67,15 +65,14 @@ export function AgentChatPage(props: Props) {
   );
 }
 
-function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadEarlier }, spoken: { voice, locked, unlock } }: Props & {
+function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadEarlier }, spoken }: Props & {
   name: string; chat: ReturnType<typeof useAgentChat>; spoken: ReturnType<typeof useClaudeVoice>;
 }) {
+  const { voice, unlock } = spoken;
   const colors = useColors();
   const { height } = useWindowDimensions();
   const { key, conn, status } = repo;
   const { dismiss } = useServers();
-  const { state: lock } = useTerminalLock();
-  const flags = useTerminalFlags(repo);
   const aloud = useReadAloud(repo);
   const cards = useItemCards(repo, aloud);
   useStayAwake(aloud.state, voice.state);
@@ -95,13 +92,14 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
     : [];
   const entries: Entry[] = loose.length > 0 ? [...rows, ...loose] : rows;
 
-  // A reply is read once it was on the screen.
+  // A reply is read once it was on the screen, also where its notice comes only after that.
   const onViewable = useSeen<Entry>(entries, (shown) => {
     for (const [reply, notice] of marked) if (shown.includes(reply)) dismiss(key, notice);
-  });
+  }, [...marked.values()].join(' '));
 
-  const last = entries.at(-1);
-  const newest = !last ? '' : `${last.id} ${last.kind === 'reply' ? last.item.text.length : last.kind === 'steps' ? last.actions.length : ''}`;
+  // Of the chat itself: a notice's card that is put away is nothing new.
+  const last = rows.at(-1);
+  const newest = !last ? '' : `${last.id} ${last.kind === 'reply' ? last.item.text.length : ''}`;
   const { ref: list, listProps, toEnd, leave, showAt, unseen } = useFollowEnd<Entry>(newest);
   // The reply that a line of For you leads to, found once and then left to the reader.
   const target = useRef(wanted);
@@ -113,31 +111,18 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
   }, [at, entries.length, showAt]);
 
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set<string>());
-  const toggle = useCallback((keys: string[], on: boolean) => setUnfolded((prev) => {
-    const next = new Set(prev);
-    for (const k of keys) if (on) next.add(k); else next.delete(k);
-    return next;
-  }), []);
+  const toggle = useCallback((keys: string[], on: boolean) => {
+    // What is opened is to be read: the list must not go on past it.
+    if (on) leave();
+    setUnfolded((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) if (on) next.add(k); else next.delete(k);
+      return next;
+    });
+  }, [leave]);
 
-  const [problem, setProblem] = useState<string | null>(null);
-  /** The unlock of now, with which `work` is done: a refusal forgets that one only. */
-  const withUnlock = async <T,>(work: (token: string | undefined) => Promise<T>): Promise<T> => {
-    const token = lock.tokenFor(conn);
-    try {
-      return await work(token);
-    } catch (e) {
-      if (token !== undefined && isApiError(e, 'locked') && e.lockReason === 'locked') lock.forget(conn, token);
-      throw e;
-    }
-  };
-  /** One tap at a time for each thing, for this chat only. */
-  const busy = useRef(new Set<string>());
-  const once = (what: string, work: () => Promise<void>) => {
-    if (busy.current.has(what)) return;
-    busy.current.add(what);
-    setProblem(null);
-    work().catch((e) => setProblem(describeError(e))).finally(() => busy.current.delete(what));
-  };
+  const actions = useChatActions(conn);
+  const { once, withUnlock, problem } = actions;
 
   const [loading, setLoading] = useState(false);
   const earlier = () => {
@@ -157,61 +142,26 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
   play.current = (reply) => once('play', () => aloud.readFrom(() => withUnlock((token) => spokenReply(conn, id, reply.id, token))));
   const onPlay = useCallback((reply: ReplyItem) => play.current(reply), []);
 
-  const field = draftField(id);
-  const [draft, setDraft] = useDraft(key, field, '');
-  const sending = useSending(key, field);
-  const send = () => {
-    if (draft.trim() === '') return;
-    toEnd(true);
-    // It outlives the page, so that a page opened again does not send it twice.
-    void sendOnce(key, field, async () => {
-      const written = readDraft(key, field, '');
-      try {
-        await withUnlock((token) => sendMessage(conn, id, written.trim(), token));
-      } catch (e) {
-        throw new ApiError('server', notSent(e));
-      }
-      if (readDraft(key, field, '') === written) writeDraft(key, field, '', '');
-    });
-  };
-  const take = (message: string) => once(`take ${message}`, async () => {
-    const text = await withUnlock((token) => takeBack(conn, id, message, token));
-    const since = readDraft(key, field, '');
-    writeDraft(key, field, since === '' ? text : `${text}\n${since}`, '');
-  });
-  const stop = () => once('stop', () => withUnlock((token) => stopChat(conn, id, token)));
-
-  const speaking = 'target' in voice.state && voice.state.target?.server === key && voice.state.target.session === id;
-  const onMic = () => {
-    if (!flags) return;
-    if (!flags.voice) { setProblem(voiceOffReason(flags.voiceStatus, flags.voiceReason)); return; }
-    aloud.dispatch({ type: 'close' });
-    voice.record({ server: key, session: id });
-  };
-
   // The cards stand between the list and the field, so that what is written meanwhile does not move them.
   const [moved, setMoved] = useState(0);
   const dock = useRef('');
 
   const line = (text: string, tone: 'muted' | 'error' | 'text' = 'muted') => <Text accessibilityLiveRegion="polite" style={[styles.line, { color: colors[tone] }]}>{text}</Text>;
   const between = (text: string, tone?: 'muted' | 'error' | 'text') => <View style={styles.between}>{line(text, tone)}</View>;
-  const terminal = (handoff: string) => {
-    const session = status.sessions?.find((s) => (s.handoff as { id?: unknown } | null)?.id === handoff)?.id;
-    router.push(repoHref(key, 'terminal', { session }) as never);
-  };
 
   return (
     <KeyboardSpace>
       {status.status !== 'ok' ? between(stateLine(status), 'error') : phase === 'away' && between('Connecting again…')}
+      <ElsewhereBar repo={repo} session={id} />
       <View style={styles.fill}>
         <FlatList ref={list} data={entries} keyExtractor={(e) => e.id} extraData={unfolded} contentContainerStyle={styles.page} initialNumToRender={30} keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           renderItem={({ item: e }) => (e.kind !== 'notice'
-            ? <ChatRow row={e} agentName={name} unfolded={unfolded} onToggle={toggle} onPlay={onPlay} over={over} background={state?.background ?? NONE} />
+            ? <ChatRow row={e} agentName={name} unfolded={unfolded} onToggle={toggle} onPlay={onPlay} over={over} gone={gone} background={state?.background ?? NONE} />
             : e.item.kind === 'reply' ? cards.card(e.item)
             : <Asked text={e.item.message || e.item.first_line} onDismiss={() => dismiss(key, e.item.id)} />)}
           // Always there, so that what holds the place counts the same rows before and after the last page.
-          ListHeaderComponent={<View style={styles.earlier}>{view.earlier && <Button title="Earlier messages" busy={loading} onPress={earlier} />}</View>}
+          ListHeaderComponent={<View style={styles.earlier}>{view.earlier && !gone && <Button title="Earlier messages" busy={loading} onPress={earlier} />}</View>}
           ListFooterComponent={<View style={styles.end} />}
           ListEmptyComponent={state ? line(`Nothing here yet. Write to ${name} below.`) : phase === 'connecting' ? line('Loading…') : null}
           onViewableItemsChanged={onViewable} viewabilityConfig={SEEN}
@@ -221,6 +171,8 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
       {!over && state?.status === 'working' && between(`${name} is working…`)}
       {!over && state?.status === 'starting' && between(`${name} is starting…`)}
       {cards.error && between(cards.error, 'error')}
+      {/* Of a chat that is over too: Play and Earlier messages are there still. */}
+      {problem && between(problem, 'error')}
       {/* With the keyboard open there may be less room than that: then it scrolls, and the field below stays in sight. */}
       <View testID="dock" style={{ maxHeight: height * 0.6, flexShrink: 1 }}
         onLayout={({ nativeEvent: { layout: { y, height: h } } }) => {
@@ -233,32 +185,7 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
           </ScrollView>
         )}
       </View>
-      {over ? (
-        <View style={[styles.foot, { borderColor: colors.border }]}>
-          {line(gone ? 'This chat is gone.' : 'This chat has ended.', 'text')}
-          {!gone && state?.reason && line(state.reason)}
-          {line('Resume it on the computer')}
-        </View>
-      ) : state && (
-        <View style={[styles.foot, { borderColor: colors.border }]}>
-          {state.queue.length > 0 && <Waiting queue={state.queue} taking={draft !== '' || sending.busy} onTake={take} />}
-          {state.handoffs.map((h) => <Button key={h.id} title={`${name} opened a command for you`} onPress={() => terminal(h.id)} />)}
-          {sending.error && line(sending.error, 'error')}
-          {problem && line(problem, 'error')}
-          {(state.status === 'working' || state.status === 'asking') && <View style={styles.right}><Button title="Stop" tone="no" onPress={stop} /></View>}
-          {speaking ? (
-            <ClaudeVoiceCard serverKey={key} title={`Speak to ${name}`} agent={name} sessions={[]} session={id} onSession={() => {}} voice={voice} locked={locked}
-              onUnlock={() => void unlock()} />
-          ) : (
-            <View style={styles.write}>
-              <TextInput value={draft} onChangeText={setDraft} editable={!sending.busy} multiline maxLength={MAX_TEXT} placeholder={`Write to ${name}`} placeholderTextColor={colors.muted}
-                accessibilityLabel={`Write to ${name}`} style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]} />
-              <IconButton name="mic" label={`Speak to ${name}`} disabled={!flags} onPress={onMic} />
-              <Button title="Send" tone="go" disabled={sending.busy || draft.trim() === ''} onPress={send} />
-            </View>
-          )}
-        </View>
-      )}
+      <ChatComposer repo={repo} id={id} name={name} view={view} gone={gone} over={over} spoken={spoken} aloud={aloud} actions={actions} toEnd={toEnd} />
       <PlayerPanel state={aloud.state} dispatch={aloud.dispatch} />
     </KeyboardSpace>
   );
@@ -278,25 +205,6 @@ function Asked({ text, onDismiss }: { text: string | null; onDismiss: () => void
   );
 }
 
-/** The messages that wait to be sent. `taking`: nothing can be taken back now, as the field has words. */
-function Waiting({ queue, taking, onTake }: { queue: ChatState['queue']; taking: boolean; onTake: (id: string) => void }) {
-  const colors = useColors();
-  return (
-    <ScrollView style={styles.queue} contentContainerStyle={styles.queued} keyboardShouldPersistTaps="handled">
-      {queue.map((m) => (
-        <View key={m.id} style={[styles.waiting, { backgroundColor: colors.card }]}>
-          <Text style={[styles.small, { color: colors.muted }]}>{m.held ? 'Held back. Goes out with your next message.' : 'Waits for its turn.'}</Text>
-          {m.text !== '' && <Text numberOfLines={3} style={[styles.line, { color: colors.text }]}>{m.text}</Text>}
-          {m.files?.map((f) => <Text key={f.id} numberOfLines={1} ellipsizeMode="middle" style={[styles.small, { color: colors.muted }]}>{`File: ${visible(f.name)}`}</Text>)}
-          {/* The phone can not attach files again, so taking it back would lose them. */}
-          {m.files?.length ? <Text style={[styles.small, { color: colors.muted }]}>It has files: take it back on the computer.</Text>
-            : <View style={styles.right}><Button title="Take back" disabled={taking} onPress={() => onTake(m.id)} /></View>}
-        </View>
-      ))}
-    </ScrollView>
-  );
-}
-
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   locked: { flex: 1, padding: 32, gap: 16, alignItems: 'center' },
@@ -304,16 +212,9 @@ const styles = StyleSheet.create({
   page: { paddingHorizontal: 16, paddingTop: 16, gap: 16 },
   earlier: { alignItems: 'center' },
   line: { fontSize: 15, lineHeight: 21, paddingVertical: 4 },
-  small: { fontSize: 13 },
   between: { paddingHorizontal: 16 },
   end: { height: 1 },
   pill: { position: 'absolute', left: 0, right: 0, bottom: 8, alignItems: 'center' },
   dock: { paddingHorizontal: 12 },
-  foot: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 8 },
-  queue: { maxHeight: 200, flexGrow: 0 },
-  queued: { gap: 8 },
-  waiting: { borderRadius: 10, padding: 10, gap: 4 },
   right: { flexDirection: 'row', justifyContent: 'flex-end' },
-  write: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  input: { flex: 1, minWidth: 0, minHeight: 44, maxHeight: 140, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
 });

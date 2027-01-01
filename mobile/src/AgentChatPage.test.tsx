@@ -417,3 +417,215 @@ describe('reply notices', () => {
     expect(button('Dismiss')).toBeDefined();
   });
 });
+
+describe('a finger on the list', () => {
+  const at = (offset: number, content: number) => ({ nativeEvent: { contentOffset: { y: offset }, layoutMeasurement: { height: 500 }, contentSize: { height: content } } });
+  const event = (name: string, offset: number, content: number) => act(() => { list().props[name]?.(at(offset, content)); });
+  const grow = async (content: number, text: string) => {
+    mockChat.view = view([reply('r1', text, false)]);
+    await redraw();
+    act(() => list().props.onContentSizeChange(300, content));
+  };
+  let end: jest.SpyInstance;
+  beforeEach(async () => {
+    end = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    await show();
+    act(() => { list().props.onLayout({ nativeEvent: { layout: { height: 500 } } }); list().props.onContentSizeChange(300, 2000); });
+    await pass(1000);
+    await event('onScroll', 1500, 2000);
+    await grow(2050, 'more');
+    await pass(50);
+    end.mockClear();
+  });
+  afterEach(() => end.mockRestore());
+
+  it('ends the following, also between two pieces of text that come quickly', async () => {
+    await event('onScrollBeginDrag', 1550, 2050);
+    await event('onScroll', 900, 2050);
+    await pass(50);
+    await grow(2100, 'more and more');
+    await pass(50);
+    await event('onScroll', 800, 2100);
+    await grow(2150, 'more and more and more');
+    expect(end).not.toHaveBeenCalled();
+    await event('onScrollEndDrag', 800, 2150);
+    await pass(1000);
+    await grow(2200, 'more and more and more and more');
+    await pass(1000);
+    expect(end).not.toHaveBeenCalled();
+    expect(button('New below')).toBeDefined();
+  });
+
+  it('is waited for while the list glides, and one that ends at the end follows again', async () => {
+    await event('onScrollBeginDrag', 1550, 2050);
+    await event('onScrollEndDrag', 1400, 2050);
+    await event('onMomentumScrollBegin', 1400, 2050);
+    await pass(1000);
+    await grow(2100, 'more and more');
+    await event('onScroll', 1450, 2100);
+    expect(end).not.toHaveBeenCalled();
+    await event('onMomentumScrollEnd', 1600, 2100);
+    await pass(1000);
+    expect(button('New below')).toBeUndefined();
+    await grow(2150, 'more and more and more');
+    expect(end).toHaveBeenCalled();
+  });
+});
+
+describe('what is opened, and what is new', () => {
+  const measured = async () => {
+    const end = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    await show(repo([notice('n9', { first_line: 'An older one' })]));
+    act(() => { list().props.onLayout({ nativeEvent: { layout: { height: 500 } } }); list().props.onContentSizeChange(300, 2000); });
+    await pass(1000);
+    end.mockClear();
+    return end;
+  };
+
+  it('opening an action at the end does not jump past what was opened', async () => {
+    mockChat.view = view([action('a')]);
+    const end = await measured();
+    await press('1 step');
+    act(() => list().props.onContentSizeChange(300, 2400));
+    await pass(1000);
+    expect(end).not.toHaveBeenCalled();
+    end.mockRestore();
+  });
+
+  it('an action opened while it ran stays open when it folds into a run', async () => {
+    mockChat.view = view([action('a', { done: false, result: 'so far' })]);
+    await show();
+    await press('Bash: run a, Still running');
+    mockChat.view = view([action('a')]);
+    await redraw();
+    expect(words()).toContain('result of a');
+    await press('1 step');
+    expect(words()).not.toContain('run a');
+    await press('1 step');
+    expect(words()).not.toContain('result of a');
+  });
+
+  it('a notice card that is put away is nothing new below', async () => {
+    const end = await measured();
+    act(() => list().props.onScroll({ nativeEvent: { contentOffset: { y: 100 }, layoutMeasurement: { height: 500 }, contentSize: { height: 2000 } } }));
+    await redraw(repo([]));
+    expect(button('New below')).toBeUndefined();
+    end.mockRestore();
+  });
+
+  it('a notice that comes after its reply was on the screen is put away', async () => {
+    await show();
+    await act(async () => { list().props.onViewableItemsChanged({ viewableItems: [{ item: { id: 'r1' } }] }); });
+    await redraw(repo([notice('n1')]));
+    expect(mockDismiss).toHaveBeenCalledWith('r', 'n1');
+  });
+});
+
+describe('words that were not sent', () => {
+  const queue = [{ id: 'm1', text: 'queued words', held: true, files: [{ id: 'f', name: 'a.png', size: 1 }] }];
+
+  it.each(['ended', 'gone'])('stand under Not sent in a chat that is %s', async (how) => {
+    mockApi.send.mockRejectedValue(new ApiError('server', 'This chat has ended.'));
+    mockChat.view = view([reply('r1')], { queue });
+    await show();
+    await type('half written');
+    await press('Send');
+    if (how === 'gone') mockChat.phase = 'gone';
+    else mockChat.view = view([reply('r1')], { status: 'ended', queue });
+    await redraw();
+    for (const w of ['Not sent', 'queued words', 'File: a.png', 'half written', 'Not sent: This chat has ended.']) expect(words()).toContain(w);
+    const texts = tree.root.findAll((x) => (x.type as unknown) === 'Text' && ['queued words', 'half written'].includes(x.props.children));
+    expect(texts.map((x) => x.props.selectable)).toEqual([true, true]);
+  });
+
+  it('nothing of the kind where all was sent', async () => {
+    mockChat.view = view([reply('r1')], { status: 'ended' });
+    await show();
+    expect(words()).not.toContain('Not sent');
+  });
+});
+
+describe('a take back whose answer is lost', () => {
+  const queued = { queue: [{ id: 'm1', text: 'and this', held: false }], status: 'working' as const };
+  const lose = async () => {
+    mockApi.take.mockRejectedValueOnce(new ApiError('unreachable', 'Could not reach the computer'));
+    mockChat.view = view([reply('r1')], queued);
+    await show();
+    await press('Take back');
+    expect(field().value).toBe('');
+    await type('typed since');
+  };
+
+  it('gives the words back once the chat shows that it neither waits nor was sent', async () => {
+    await lose();
+    // The lock comes and goes meanwhile.
+    Object.assign(mockChat, { phase: 'locked', view: { state: null, items: [], earlier: false } });
+    await redraw();
+    Object.assign(mockChat, { phase: 'live', view: view([reply('r1')]) });
+    await redraw();
+    expect(field().value).toBe('and this\ntyped since');
+    await redraw();
+    expect(field().value).toBe('and this\ntyped since');
+  });
+
+  it('leaves the field where it was sent after all', async () => {
+    await lose();
+    mockChat.view = view([reply('r1'), { id: 'm1', t: 'user', text: 'and this', from: 'owner' }]);
+    await redraw();
+    expect(field().value).toBe('typed since');
+  });
+
+  it('a second try that is answered brings them once', async () => {
+    await lose();
+    await type('');
+    await press('Take back');
+    mockChat.view = view([reply('r1')]);
+    await redraw();
+    expect(field().value).toBe('taken words');
+  });
+});
+
+describe('in a chat that is over', () => {
+  it('a Play and Earlier messages that fail say so', async () => {
+    mockApi.spoken.mockRejectedValue(new ApiError('server', 'There is no such reply.'));
+    mockChat.loadEarlier.mockRejectedValue(new ApiError('unreachable', 'Could not reach the computer'));
+    mockChat.view = view([reply('r1')], { status: 'ended' }, true);
+    await show();
+    await press('Play');
+    expect(words()).toContain('There is no such reply.');
+    await press('Earlier messages');
+    expect(words()).toContain('Could not reach the computer');
+  });
+
+  it('neither is offered where the chat is gone', async () => {
+    mockChat.view = view([reply('r1')], {}, true);
+    mockChat.phase = 'gone';
+    await show();
+    expect(words()).toContain('text of r1');
+    expect(button('Play')).toBeUndefined();
+    expect(button('Earlier messages')).toBeUndefined();
+  });
+});
+
+describe('beside the field', () => {
+  it('leads to what waits elsewhere in the repo', async () => {
+    await show(repo([notice('x', { session_id: 't2' })]));
+    await press('1 more from other terminals');
+    expect(mockPush).toHaveBeenCalledWith('/repo/r/claude?all=1');
+  });
+
+  it('says why nothing can be taken back', async () => {
+    mockChat.view = view([reply('r1')], { status: 'working', queue: [{ id: 'm1', text: 'and this', held: false }] });
+    await show();
+    expect(words()).not.toContain('Empty the field to take a message back.');
+    await type('x');
+    expect(words()).toContain('Empty the field to take a message back.');
+  });
+
+  it('shows what each command is that was handed over', async () => {
+    mockChat.view = view([reply('r1')], { handoffs: [{ id: 'h1', text: 'sudo make\u202e' }, { id: 'h2', text: 'git push' }] });
+    await show();
+    expect(words()).toContain('sudo make\\u{202E}');
+    expect(words()).toContain('git push');
+  });
+});

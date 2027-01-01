@@ -5,9 +5,9 @@ import { AppState, type ViewToken } from 'react-native';
 /** Seen for this long, and either whole or over a third of the screen. */
 export const SEEN = { minimumViewTime: 500, viewAreaCoveragePercentThreshold: 33 };
 
-/** What of a list is on the screen of an app in front: `read` is told the ids, also when `entries` change under them.
- * Give the list the result as `onViewableItemsChanged`, with `SEEN`. */
-export function useSeen<T extends { id: string }>(entries: T[], read: (ids: string[]) => void) {
+/** What of a list is on the screen of an app in front: `read` is told the ids, also when `entries` or `changed` change
+ * under them. Give the list the result as `onViewableItemsChanged`, with `SEEN`. */
+export function useSeen<T extends { id: string }>(entries: T[], read: (ids: string[]) => void, changed?: string) {
   const front = useRef(false);
   const inView = useRef<string[]>([]);
   const latest = useRef(read);
@@ -19,7 +19,7 @@ export function useSeen<T extends { id: string }>(entries: T[], read: (ids: stri
     inView.current = viewableItems.map((v) => v.item.id);
     mark();
   }, [mark]);
-  useEffect(mark, [entries, mark]);
+  useEffect(mark, [entries, changed, mark]);
   useFocusEffect(useCallback(() => {
     front.current = true;
     mark();

@@ -1,13 +1,13 @@
 import { router } from 'expo-router';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { isChatId } from './agentChats';
 import { isApiError, sendText, type ChatMessage } from './api';
 import { blockOf, claudeIn, gapText, readyText, timeline, type Entry } from './chat';
 import { claudeButton, voiceOffReason } from './claudeButton';
 import { ClaudeBeforeChat } from './ClaudeBeforeChat';
 import { ClaudeVoiceCard } from './ClaudeVoiceCard';
 import { useDraft } from './drafts';
+import { ElsewhereBar } from './ElsewhereBar';
 import { KeyboardSpace } from './KeyboardSpace';
 import { Markdown } from './Markdown';
 import { NoticeCard } from './NoticeCard';
@@ -75,8 +75,6 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
     return [...here, ...cards.kept.filter((k) => !here.some((i) => i.id === k.id))];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` is new each time, its length is not
   }, [status.items, session, cards.kept.length]);
-  const elsewhere = status.items.filter((i) => i.session_id !== session);
-  const others = elsewhere.some((i) => isChatId(i.session_id)) ? 'chats and terminals' : 'terminals';
   const entries = useMemo(() => timeline(chat?.messages ?? [], chat || unread ? items : [], typed.mine), [chat, unread, items, typed.mine]);
   useEffect(() => { if (chat) takeLanded(key, session, chat); }, [key, session, chat]);
   // Before the page is drawn, so that a question listed just now does not show as its notice too.
@@ -153,7 +151,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   return (
     <KeyboardSpace>
       {status.status !== 'ok' ? between(stateLine(status), 'error') : unread && between(unread, 'error')}
-      {elsewhere.length > 0 && <View style={styles.bar}><Button title={`${elsewhere.length} more from other ${others}`} onPress={() => router.push(repoHref(key, 'claude', { all: '1' }) as never)} /></View>}
+      <ElsewhereBar repo={repo} session={session} />
       <View style={styles.fill}>
         <FlatList ref={list} data={entries} keyExtractor={(e) => e.id} contentContainerStyle={styles.page} initialNumToRender={30} keyboardShouldPersistTaps="handled"
           renderItem={({ item: e }) => (e.kind === 'message' ? <Bubble message={e.message} item={e.item} onListen={aloud.read} />
@@ -249,7 +247,6 @@ const Bubble = memo(function Bubble({ message: m, item, onListen }: { message: C
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   page: { paddingHorizontal: 16, paddingTop: 16, gap: 16 },
-  bar: { paddingHorizontal: 16, paddingTop: 8 },
   line: { fontSize: 15, lineHeight: 21, paddingVertical: 4 },
   between: { paddingHorizontal: 16 },
   end: { height: 1 },
