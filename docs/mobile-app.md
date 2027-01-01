@@ -261,8 +261,10 @@ asks, and no more. It can't read the code on the repo manager's page: use **Conn
 dashboard instead.
 
 The new app also works with an Eyeball that is not updated yet, repo by repo,
-without the chat and the questions. The chats of the dashboard need an Eyeball
-newer than 0.3.0.
+without the chat and the questions. Of the chats of the dashboard: with Eyeball
+0.3.0 it lists them, follows them, and you can write, speak, stop and answer in
+an open chat; buzzes for them, their entries on **For you** and **Play** need a
+newer Eyeball. Before 0.3.0 it lists none.
 
 ## Building and updating
 

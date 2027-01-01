@@ -72,4 +72,4 @@ keeps a rebinding page from reading your source through these routes.
 
 In the [mobile app](mobile-app.md), a repo's page has **Files**. A check lists the
 files that belong to it, and a file that Claude sent you opens from
-[For you](mobile-app.md#for-you) or the repo's **Claude** page.
+[For you](mobile-app.md#for-you) or the repo's **Chats** page.

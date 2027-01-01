@@ -81,7 +81,7 @@ your repos if it is off, in the [manager's Settings](manager.md#for-the-machine)
 or with `--voice`, and restart them, on [the repo manager's page](manager.md) or
 each `eyeball serve`. Once transcribe is up you don't need to restart eyeball
 again: the dashboard turns the microphone back on the next time you switch back
-to its window or reload it, and the phone app when you open the repo's **Claude**
+to its window or reload it, and the phone app when you open the repo's **Chats**
 or **Terminal** page again.
 
 ### Settings

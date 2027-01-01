@@ -52,9 +52,11 @@ The app knows two kinds of conversation:
    app.
 
 For the chats of the dashboard you need version 1.1.0 of the app and an Eyeball
-newer than 0.3.0. With an older Eyeball the app lists no chats and doesn't buzz
-for them. Version 1.0.0 of the app buzzes for them, reads out their replies and
-says that one asks, but can't open or answer a chat.
+newer than 0.3.0. With Eyeball 0.3.0 the app lists the chats, follows them, and
+lets you write, speak, stop and answer in an open chat, but the phone doesn't
+buzz for them, **For you** shows nothing of them and **Play** doesn't work.
+Before 0.3.0 the app lists no chats. Version 1.0.0 of the app buzzes for them,
+reads out their replies and says that one asks, but can't open or answer a chat.
 
 For a Claude in a terminal, a repo you add now has all the rest. A repo you set up
 with an older Eyeball needs the steps below.
@@ -100,13 +102,25 @@ the Claudes in terminals. If there is only one of all these, it opens at once.
 A chat shows the whole conversation, as it is written. Steps such as commands and
 changes of files are folded into one line: tap it to see them. **Earlier
 messages** brings older ones, and **Play** under a finished reply
-[reads it aloud](#spoken-replies). Very long input or output of a step is cut,
-and says so.
+[reads it aloud](#spoken-replies). For an old reply your computer first looks it
+up in the session, which can take a moment. Very long input or output of a step
+is cut, and says so.
+
+In a chat with Claude you can't go back past the last time the conversation was
+summed up (after `/compact`, or by itself in a long chat), also in a chat that
+was resumed. A reply from before that which the chat no longer lists can't be
+read aloud either.
 
 Reading a chat needs the
 [terminal password](mobile-app.md#unlocking-the-terminal). Before you enter it,
 the app shows only that the chat is there and what it is doing. When the app
 locks, what the chat showed goes from the screen, and it is back once you unlock.
+Reading or watching alone doesn't keep the phone unlocked: 10 minutes after the
+last thing you did, such as writing or answering, it asks for the password again.
+
+Replies that came to the phone as notices are read without the password: their
+first lines show on **For you** and the Chats list, and a reply of a chat that is
+over can be read and heard there from its card.
 
 ### Writing to it
 
@@ -136,8 +150,10 @@ and **Allow** only after you could read all of it. Beyond that:
   all repos.
 - A yes that lasts longer than this once says so on its button.
 - With **Deny** you can write a reason, which the agent reads.
-- A question of a chat can't be put away, and stays until it is answered,
-  however long that takes, or the chat ends.
+- The card of a chat's question can't be put away, and the question stays until
+  it is answered, however long that takes, or the chat ends. While the app is
+  locked, **For you** shows only its notice, which you can dismiss; that answers
+  nothing.
 
 ### What the phone can't do yet
 
@@ -222,7 +238,7 @@ file, the plan, or the choices. Scroll to the end of a long one, because **Allow
 once** works only then.
 
 - **Allow once** allows this one thing, once. The next time, Claude asks again.
-  The app has no "always allow".
+  For a terminal's question the app has no "always allow".
 - **Deny** refuses it, and Claude goes on without it.
 - For a plan the buttons are **Approve** and **Keep planning**. For a choice, pick
   an answer or write your own under **Something else**, then tap **Send**.
