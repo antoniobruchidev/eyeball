@@ -6,7 +6,8 @@ import { visibleParts, type Part } from './visible';
  * allowed that the card leaves out. */
 
 /** `label`: the app's words. `name`: that of a field, from outside. */
-export interface Block { label: string | null; name: Part[] | null; text: Part[]; large?: boolean }
+/** `lines`: a change of a file, of which each line stands by itself. */
+export interface Block { label: string | null; name: Part[] | null; text: Part[]; large?: boolean; lines?: boolean }
 export interface DrawnOption { label: Part[]; description: Part[]; preview: Part[]; more: Block[] }
 export interface DrawnChoice { header: Part[]; question: Part[]; more: Block[]; options: DrawnOption[] }
 /** `whole` false: something is left out, which is said where it stood. */
@@ -14,8 +15,13 @@ export interface DrawnChoice { header: Part[]; question: Part[]; more: Block[]; 
 export interface Drawing { ask: Ask; whole: boolean; title: Part[] | null; folder: Part[] | null; why: Part[] | null; blocks: Block[]; choices: DrawnChoice[] }
 /** What Codex does to one file. `diff` is the text of a file that is new or deleted, and a unified diff of any other. */
 export interface FileChange { path: string; kind: 'add' | 'delete' | 'update'; moved_to?: string; diff: string }
-const DONE_TO = { add: 'New file', delete: 'Deleted file', update: 'Changed file' };
+export const DONE_TO = { add: 'New file', delete: 'Deleted file', update: 'Changed file' };
 const SIGN = { add: '+ ', delete: '- ', update: '' };
+
+/** The lines of a file's change, each with its sign. */
+export function changeLines({ kind, diff }: FileChange): string {
+  return diff.replace(/\n$/, '').split('\n').map((l) => SIGN[kind] + l).join('\n');
+}
 export interface DrawnRules { rules: Part[][]; saved: Part[]; whole: boolean }
 
 /** The most pieces of one card, marked and not. Each more would only slow the phone down. An
@@ -87,7 +93,7 @@ export function drawingOf(tool: string, input: Record<string, unknown>, { ask = 
     blocks.push(said(DONE_TO[c.kind], line(c.path)));
     if (c.moved_to !== undefined) blocks.push(said('Moved to', line(c.moved_to)));
     if (c.diff === '') blocks.push(said(c.kind === 'update' ? 'No line is changed.' : 'An empty file.', ''));
-    else blocks.push(said(null, c.diff.replace(/\n$/, '').split('\n').map((l) => SIGN[c.kind] + l).join('\n')));
+    else blocks.push({ ...said(null, changeLines(c)), lines: true });
   }
   const rest = ask.kind === 'fields' ? ask.fields : ask.more;
   blocks.push(...fields(changes ? rest.filter((f) => f.name !== 'changes') : rest));

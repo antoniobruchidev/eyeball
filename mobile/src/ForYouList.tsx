@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { isChatId } from './agentChats';
+import { ChatQuestionCard } from './ChatQuestionCard';
 import { deviceNotices, lineLabel, quiet, troubles, type Line } from './forYou';
 import { NoticeCard } from './NoticeCard';
 import { isOpen, useOpenPath } from './PaneContext';
@@ -51,7 +52,7 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
 
   return (
     <>
-    <ScrollView {...touch} contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void onPull()} />}>
+    <ScrollView {...touch} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void onPull()} />}>
       {asks.map((l) => {
         const conn = servers.find((s) => serverKey(s) === l.key)?.conn;
         if (l.question && l.session && conn) {
@@ -59,6 +60,9 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
             <QuestionCard key={l.id} repo={l.key} conn={conn} session={l.session} title={l.who} question={l.question} readAt={l.readAt}
               onUnlock={() => void ask(conn)} onTerminal={() => onOpen(l.route)} onChange={readAsks} onSaid={setSaid} />
           );
+        }
+        if (l.chat && l.session && conn) {
+          return <ChatQuestionCard key={l.id} repo={l.key} conn={conn} chat={l.session} agentName={l.who} question={l.chat} onUnlock={() => void ask(conn)} />;
         }
         return (
           <NoticeCard key={l.id} title={l.title} detail={l.detail} seen={l.lastSeen ? lastSeen(l.lastSeen) : ''} says={lineLabel(l)}

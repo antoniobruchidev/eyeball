@@ -38,7 +38,7 @@ function RepoHome({ repo }: { repo: OpenRepo }) {
         : <Button title="Enter its new token" onPress={() => router.push(`${edit}&reason=rejected` as never)} />)}
       {old && <BeforeUpdate computer={computer} row={row} />}
       {waiting.map((d) => <Row key={d.id} title={askText(d).title} detail={askText(d).detail} onPress={go('device')} />)}
-      {may('claude') && <Row title="Claude" detail={claude} count={status.items.length} onPress={go('claude')} />}
+      {may('claude') && <Row title="Chats" detail={claude} count={status.items.length} onPress={go('claude')} />}
       <Row title="Checks" detail={status.pending > 0 ? `${status.pending} to check` : 'Nothing to check'} count={status.pending} onPress={go('checks')} />
       <Row title="Room" detail={status.room > 0 ? messages(status.room) : 'Messages with testers'} count={status.room} onPress={go('room')} />
       {may('terminal') && (

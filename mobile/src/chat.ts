@@ -176,7 +176,8 @@ export function readyText(computer: string | null): string {
 
 export type Place = { kind: 'loading' | 'none' | 'list' } | { kind: 'chat'; session: string };
 
-/** What the Claude page of a repo shows: its one chat at once, or the list. `opened`: the one it has shown so far. */
+/** What the Chats page of a repo shows: its one chat or terminal at once, or the list of them, chats first. `opened`: the
+ * one it has shown so far. */
 export function chatPlace(live: string[] | null, opened: string | null, all: boolean): Place {
   if (!all && opened !== null) return { kind: 'chat', session: opened };
   if (live === null) return { kind: 'loading' };

@@ -1,8 +1,9 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AppState, FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ViewToken } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { isChatId } from './agentChats';
 import { isApiError, sendText, type ChatMessage } from './api';
-import { atEnd, blockOf, claudeIn, gapText, readyText, timeline, type Entry } from './chat';
+import { blockOf, claudeIn, gapText, readyText, timeline, type Entry } from './chat';
 import { claudeButton, voiceOffReason } from './claudeButton';
 import { ClaudeBeforeChat } from './ClaudeBeforeChat';
 import { ClaudeVoiceCard } from './ClaudeVoiceCard';
@@ -24,15 +25,15 @@ import { useColors } from './theme';
 import { draftField, sendTyped, setNote, takeLanded, useTyped } from './typed';
 import { useChat } from './useChat';
 import { useClaudeVoice, useTerminalFlags } from './useClaudeVoice';
+import { useFollowEnd } from './useFollowEnd';
 import { useItemCards } from './useItemCards';
 import { useReadAloud } from './useReadAloud';
+import { SEEN, useSeen } from './useSeen';
 import { useStartClaude } from './useStartClaude';
 
 /** The computer takes 64 KB. */
 const MAX_TEXT = 16_000;
 const SAID_MS = 6000;
-/** Seen for this long, and either whole or over a third of the screen. */
-const SEEN = { minimumViewTime: 500, viewAreaCoveragePercentThreshold: 33 };
 
 interface Props {
   repo: OpenRepo;
@@ -74,53 +75,20 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
     return [...here, ...cards.kept.filter((k) => !here.some((i) => i.id === k.id))];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` is new each time, its length is not
   }, [status.items, session, cards.kept.length]);
-  const elsewhere = status.items.filter((i) => i.session_id !== session).length;
+  const elsewhere = status.items.filter((i) => i.session_id !== session);
+  const others = elsewhere.some((i) => isChatId(i.session_id)) ? 'chats and terminals' : 'terminals';
   const entries = useMemo(() => timeline(chat?.messages ?? [], chat || unread ? items : [], typed.mine), [chat, unread, items, typed.mine]);
   useEffect(() => { if (chat) takeLanded(key, session, chat); }, [key, session, chat]);
   // Before the page is drawn, so that a question listed just now does not show as its notice too.
   useLayoutEffect(() => { if (chat) sawAsks(key, session, chat.questions, chat.read.at); }, [key, session, chat, sawAsks]);
 
   // A reply is read once it was on the screen.
-  const front = useRef(false);
-  const inView = useRef<string[]>([]);
-  const latest = useRef({ entries, dismiss, key });
-  latest.current = { entries, dismiss, key };
-  const markRead = useCallback(() => {
-    if (!front.current || AppState.currentState !== 'active') return;
-    for (const e of latest.current.entries) if (e.kind === 'message' && e.item && inView.current.includes(e.id)) latest.current.dismiss(latest.current.key, e.item);
-  }, []);
-  const onViewable = useCallback(({ viewableItems }: { viewableItems: ViewToken<Entry>[] }) => {
-    inView.current = viewableItems.map((v) => v.item.id);
-    markRead();
-  }, [markRead]);
-  useEffect(markRead, [entries, markRead]);
-  useFocusEffect(useCallback(() => {
-    front.current = true;
-    markRead();
-    const sub = AppState.addEventListener('change', markRead);
-    return () => { front.current = false; sub.remove(); };
-  }, [markRead]));
+  const onViewable = useSeen(entries, (shown) => {
+    for (const e of entries) if (e.kind === 'message' && e.item && shown.includes(e.id)) dismiss(key, e.item);
+  });
 
-  // The list follows its end while the reader is there, and otherwise stays where it is.
-  const list = useRef<FlatList<Entry>>(null);
-  const size = useRef({ offset: 0, view: 0, content: 0 });
-  const follow = useRef(true);
-  const [away, setAway] = useState<string | null>(null);
   const newest = entries.at(-1)?.id ?? '';
-  const moving = useRef<{ until: number; again?: ReturnType<typeof setTimeout> }>({ until: 0 });
-  useEffect(() => () => clearTimeout(moving.current.again), []);
-  // The list only guesses the height of what it has not drawn, so it may stop short and has to go on from there.
-  const keepEnd = useCallback((animated = false) => {
-    moving.current.until = Date.now() + (animated ? 600 : 200);
-    list.current?.scrollToEnd({ animated });
-    clearTimeout(moving.current.again);
-    moving.current.again = setTimeout(() => { if (follow.current) list.current?.scrollToEnd({ animated: false }); }, animated ? 500 : 100);
-  }, []);
-  const toEnd = useCallback((animated: boolean) => {
-    follow.current = true;
-    setAway(null);
-    keepEnd(animated);
-  }, [keepEnd]);
+  const { ref: list, listProps, toEnd, showAt, unseen } = useFollowEnd<Entry>(newest);
   // The reply that a line of For you leads to, found once and then left to the reader.
   const target = useRef(wanted);
   useEffect(() => {
@@ -128,11 +96,8 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
     const index = entries.findIndex((e) => (e.kind === 'message' && e.item === target.current) || e.id === target.current);
     if (index < 0) return;
     target.current = undefined;
-    if (index === entries.length - 1) return;
-    follow.current = false;
-    setAway(newest);
-    list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
-  }, [chat, entries, newest]);
+    if (index !== entries.length - 1) showAt(index);
+  }, [chat, entries, showAt]);
 
   // The cards stand between the list and the field, so that what Claude writes meanwhile does not move them.
   const [moved, setMoved] = useState(0);
@@ -188,7 +153,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   return (
     <KeyboardSpace>
       {status.status !== 'ok' ? between(stateLine(status), 'error') : unread && between(unread, 'error')}
-      {elsewhere > 0 && <View style={styles.bar}><Button title={`${elsewhere} more from other terminals`} onPress={() => router.push(repoHref(key, 'claude', { all: '1' }) as never)} /></View>}
+      {elsewhere.length > 0 && <View style={styles.bar}><Button title={`${elsewhere.length} more from other ${others}`} onPress={() => router.push(repoHref(key, 'claude', { all: '1' }) as never)} /></View>}
       <View style={styles.fill}>
         <FlatList ref={list} data={entries} keyExtractor={(e) => e.id} contentContainerStyle={styles.page} initialNumToRender={30} keyboardShouldPersistTaps="handled"
           renderItem={({ item: e }) => (e.kind === 'message' ? <Bubble message={e.message} item={e.item} onListen={aloud.read} />
@@ -198,20 +163,8 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
           ListFooterComponent={<View style={styles.end} />}
           ListEmptyComponent={gap ? null : line(chat ? 'Nothing here yet. Write to Claude below.' : unread ? '' : 'Loading…')}
           onViewableItemsChanged={onViewable} viewabilityConfig={SEEN}
-          onScrollToIndexFailed={({ index, averageItemLength }) => {
-            list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
-            setTimeout(() => list.current?.scrollToIndex({ index, animated: false }), 100);
-          }}
-          onLayout={(e) => { size.current.view = e.nativeEvent.layout.height; if (follow.current) keepEnd(); }}
-          onContentSizeChange={(_w, h) => { size.current.content = h; if (follow.current) keepEnd(); }}
-          scrollEventThrottle={32}
-          onScroll={({ nativeEvent: e }) => {
-            // Neither the page's own scrolling nor what grew is the reader leaving the end.
-            const still = Date.now() < moving.current.until || e.contentSize.height !== size.current.content || e.layoutMeasurement.height !== size.current.view;
-            size.current = { offset: e.contentOffset.y, view: e.layoutMeasurement.height, content: e.contentSize.height };
-            if (atEnd(size.current)) { follow.current = true; if (away !== null) setAway(null); } else if (!still && follow.current) { follow.current = false; setAway(newest); }
-          }} />
-        {away !== null && away !== newest && <View style={styles.pill} pointerEvents="box-none"><Button title="New messages" onPress={() => toEnd(true)} /></View>}
+          {...listProps} />
+        {unseen && <View style={styles.pill} pointerEvents="box-none"><Button title="New messages" onPress={() => toEnd(true)} /></View>}
       </View>
       {chat?.working && end === null && open.length + unlisted.length === 0 && between('Claude is working…')}
       {waits && between('Claude is starting…')}

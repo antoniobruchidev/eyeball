@@ -34,7 +34,7 @@ function isChange(v: unknown): v is FileChange {
 }
 
 /** The changes of a Patch; null where not all of them are known in full, which are then shown field by field. */
-function patchOf({ tool, input }: ChatQuestion): FileChange[] | null {
+export function patchOf({ tool, input }: { tool: string; input: unknown }): FileChange[] | null {
   const changes = tool === 'Patch' && isObject(input) ? input.changes : null;
   return Array.isArray(changes) && changes.length > 0 && changes.every(isChange) ? changes : null;
 }

@@ -1,5 +1,5 @@
-import { ScrollView, TextInput } from 'react-native';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { ScrollView, StyleSheet, TextInput } from 'react-native';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import type { ChatQuestion } from './agentChatApi';
 import { ApiError } from './api';
 import { SETTLE_MS } from './ask';
@@ -533,10 +533,21 @@ describe('a 404 that the server did not write', () => {
 
 it('a long change of files has to be seen to its end', () => {
   show(question({ tool: 'Patch', input: { changes: [{ path: 'a.py', kind: 'update', diff: '-old\n+new\n' }] } }), 900);
-  expect(said()).toContain('-old\n+new');
+  expect(said()).toContain('-old+new');
   expect(button('Allow once').props.disabled).toBe(true);
   scrolled(700);
   expect(button('Allow once').props.disabled).toBe(false);
+});
+
+it('each line of a change stands by itself, with what wraps indented past its sign', () => {
+  show(question({ tool: 'Patch', input: { changes: [{ path: 'a.py', kind: 'update', diff: '@@ -1 +1 @@\n keep\n-old\u202e\n+new\n' }] } }));
+  const texts = (x: ReactTestInstance) => x.findAll((y) => (y.type as unknown) === 'Text' && y.props.testID !== undefined).map((y) => [y.props.testID, y.findAll((z) => (z.type as unknown) === 'Text', { deep: true })
+    .flatMap((z) => z.children.filter((c) => typeof c === 'string')).join('')]);
+  const lines = tree.root.findAll((x) => (x.type as unknown) === 'View' && x.props.testID === 'line');
+  expect(lines.map(texts)).toEqual([
+    [['sign', ''], ['text', '@@ -1 +1 @@']], [['sign', ' '], ['text', 'keep']], [['sign', '-'], ['text', 'old\\u{202E}']], [['sign', '+'], ['text', 'new']],
+  ]);
+  expect(StyleSheet.flatten(lines[0].props.style).flexDirection).toBe('row');
 });
 
 describe('ClosedQuestion', () => {

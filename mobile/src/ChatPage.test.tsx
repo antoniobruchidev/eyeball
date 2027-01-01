@@ -290,3 +290,8 @@ test('with little room, as with the keyboard open, the cards give way and not th
   const dock = tree.root.findAll((x) => x.props.testID === 'dock')[0];
   expect(StyleSheet.flatten(dock.props.style).flexShrink).toBe(1);
 });
+
+it.each([['t2', '1 more from other terminals'], ['c_1', '1 more from other chats and terminals']])('what waits in %s is counted as what it is', async (session, label) => {
+  await show(repo([item('i', { session_id: session })]));
+  expect(words()).toContain(label);
+});

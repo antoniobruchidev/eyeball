@@ -17,7 +17,7 @@ function clock(ms: number): string {
 }
 
 /** One repo's running Claude sessions, with the button that records a message for the chosen one. */
-export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice, locked, onUnlock, blocked = false }: {
+export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice, locked, onUnlock, blocked = false, agent = 'Claude' }: {
   serverKey: string;
   title: string;
   sessions: AgentSession[];
@@ -30,6 +30,8 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
   onUnlock: () => void;
   /** Nothing may be sent to Claude now. */
   blocked?: boolean;
+  /** Who is spoken to. */
+  agent?: string;
 }) {
   const colors = useColors();
   const { state } = voice;
@@ -74,7 +76,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
               <Text style={{ color: here.kind === 'sending' ? colors.disabled : colors.muted }}>Discard</Text>
             </Pressable>
             <Pressable onPress={voice.send} disabled={here.kind === 'sending' || blocked} accessibilityRole="button"
-              accessibilityLabel="Send your message to Claude"
+              accessibilityLabel={`Send your message to ${agent}`}
               style={[styles.action, { backgroundColor: colors.pass, borderColor: colors.pass }, blocked && { opacity: 0.4 }]}>
               <Text style={{ color: colors.onAccent, fontWeight: '600' }}>{here.kind === 'sending' ? 'Sending…' : 'Send'}</Text>
             </Pressable>
@@ -89,7 +91,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
             onPress={onRecordPress}
             disabled={!recording && (!free || here.kind === 'stopping')}
             accessibilityRole="button"
-            accessibilityLabel={recording ? 'Stop recording' : 'Record a message for Claude'}
+            accessibilityLabel={recording ? 'Stop recording' : `Record a message for ${agent}`}
             style={({ pressed }) => [styles.record, {
               backgroundColor: colors.fail,
               opacity: !recording && !free ? 0.35 : pressed ? 0.8 : 1,

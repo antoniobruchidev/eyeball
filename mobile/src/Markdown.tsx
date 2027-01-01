@@ -1,6 +1,7 @@
+import * as Clipboard from 'expo-clipboard';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { parseDocument, parseInstructions } from './markdown';
 import type { Block, Inline } from './markdown';
 import { useColors } from './theme';
@@ -8,17 +9,17 @@ import type { Colors } from './theme';
 
 /** Agent-written markdown as React Native elements. See markdown.ts for why
  * no markup from the text ever reaches the screen as markup. `document` is a
- * repo file the owner reads: tables, and headings sized by level. */
-export function Markdown({ text, document }: { text: string; document?: boolean }) {
+ * repo file the owner reads: tables, and headings sized by level. `copy`: a code block has a Copy button. */
+export function Markdown({ text, document, copy }: { text: string; document?: boolean; copy?: boolean }) {
   const colors = useColors();
   const blocks = useMemo(() => (document ? parseDocument(text) : parseInstructions(text)), [text, document]);
-  return <View style={styles.root}>{blocks.map((b, i) => block(b, i, colors, document))}</View>;
+  return <View style={styles.root}>{blocks.map((b, i) => block(b, i, colors, document, copy))}</View>;
 }
 
 /** Heading sizes for a document, h1 to h6. */
 const HEADING_SIZE = [26, 21, 18, 16, 15, 14];
 
-function block(b: Block, key: number, colors: Colors, document?: boolean): ReactNode {
+function block(b: Block, key: number, colors: Colors, document?: boolean, copy?: boolean): ReactNode {
   switch (b.t) {
     case 'p':
       return (
@@ -48,7 +49,7 @@ function block(b: Block, key: number, colors: Colors, document?: boolean): React
               <Text style={[styles.text, styles.marker, { color: colors.muted }]}>
                 {b.t === 'ol' ? `${b.start + i}.` : '•'}
               </Text>
-              <View style={styles.itemBody}>{item.map((c, j) => block(c, j, colors, document))}</View>
+              <View style={styles.itemBody}>{item.map((c, j) => block(c, j, colors, document, copy))}</View>
             </View>
           ))}
         </View>
@@ -56,13 +57,18 @@ function block(b: Block, key: number, colors: Colors, document?: boolean): React
     case 'quote':
       return (
         <View key={key} style={[styles.quote, { borderColor: colors.border }]}>
-          {b.c.map((c, i) => block(c, i, colors, document))}
+          {b.c.map((c, i) => block(c, i, colors, document, copy))}
         </View>
       );
     case 'code':
       return (
         <View key={key} style={[styles.pre, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.mono, { color: colors.text }]} selectable>{b.v}</Text>
+          {copy && (
+            <Pressable onPress={() => Clipboard.setStringAsync(b.v).catch(() => {})} accessibilityRole="button" accessibilityLabel="Copy code" style={styles.copy}>
+              <Text style={{ color: colors.muted }}>Copy</Text>
+            </Pressable>
+          )}
         </View>
       );
     case 'hr':
@@ -139,6 +145,7 @@ const styles = StyleSheet.create({
   quote: { borderLeftWidth: 3, paddingLeft: 10, gap: 6 },
   pre: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, padding: 10 },
   mono: { fontFamily: mono, fontSize: 14 },
+  copy: { alignSelf: 'flex-end', minHeight: 44, minWidth: 44, alignItems: 'flex-end', justifyContent: 'center' },
   strong: { fontWeight: '700' },
   em: { fontStyle: 'italic' },
   link: { textDecorationLine: 'underline' },

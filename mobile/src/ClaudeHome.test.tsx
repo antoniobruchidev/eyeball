@@ -17,10 +17,11 @@ jest.mock('./useReadAloud', () => ({ useReadAloud: () => ({ state: { phase: 'idl
 const mockStart = { start: jest.fn(), busy: false, error: null as string | null, onStarted: (_id: string) => {} };
 jest.mock('./useStartClaude', () => ({ useStartClaude: (_r: unknown, _a: unknown, f: (id: string) => void) => { mockStart.onStarted = f; return mockStart; } }));
 jest.mock('./ChatPage', () => ({ ChatPage: ({ session }: { session: string }) => `chat ${session}` }));
+jest.mock('./AgentChatPage', () => ({ AgentChatPage: ({ id }: { id: string }) => `agent ${id}` }));
 
 const s = (id: string, over = {}) => ({ id, agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null, ...over });
 const item = (id: string, session_id: string, over: Partial<InboxItem> = {}): InboxItem => ({ id, kind: 'reply', session_id, created_at: '2026-12-23T12:00:00Z', first_line: `line of ${id}`, message: null, path: null, checkout: null, reason: null, is_dir: false, ...over });
-const repo = (sessions: object[] | null, items: InboxItem[] = []) => ({ key: 'r', name: 'shop', conn: {}, status: { key: 'r', status: 'ok', items, sessions } }) as unknown as OpenRepo;
+const repo = (sessions: object[] | null, items: InboxItem[] = [], chats: object[] | null = []) => ({ key: 'r', name: 'shop', conn: {}, status: { key: 'r', status: 'ok', items, sessions, chats } }) as unknown as OpenRepo;
 let tree: ReactTestRenderer;
 const show = (r: OpenRepo, all = false) => act(async () => { tree = create(<ClaudeHome repo={r} all={all} />); });
 const redraw = (r: OpenRepo) => act(async () => { tree.update(<ClaudeHome repo={r} all={false} />); });
@@ -60,4 +61,37 @@ it('a repo without terminals says how to turn them on, and keeps what is there',
   expect(words()).toContain('start this repo with --terminal');
   expect(words()).toContain('line of left');
   expect(words()).not.toContain('"Start Claude"');
+});
+
+const c = (id: string, over = {}) => ({ id, agent: 'codex', agent_name: 'Codex', title: 'Fix the queue', status: 'working', ...over });
+
+it('with only a chat it opens that one, and does not say that Claude is not running', async () => {
+  await show(repo([], [], [c('c_1')]));
+  expect(words()).toContain('agent c_1');
+  expect(words()).not.toContain('not running');
+});
+it('chats stand first, then terminals; an ended chat is not one', async () => {
+  await show(repo([s('aaaa1')], [item('r1', 'c_1')], [c('c_1'), c('c_2', { title: null, status: 'asking', agent_name: 'Claude' }), c('c_3', { status: 'ended' })]));
+  expect(words().indexOf('Fix the queue')).toBeLessThan(words().indexOf('Claude · aaaa'));
+  expect(words()).toContain('New: line of r1');
+  expect(words()).toContain('Asks you something');
+  await press('Fix the queue');
+  expect(mockPush).toHaveBeenCalledWith('/repo/r/chat/c_1');
+});
+it('one chat and one terminal are listed', async () => {
+  await show(repo([s('a')], [], [c('c_1')]));
+  expect(words()).toContain('Fix the queue');
+  expect(words()).not.toContain('chat a');
+});
+it('notices of chats that have ended do not stand under the terminals', async () => {
+  await show(repo([], [item('old', 'c_9'), item('left', 'gone')], [c('c_9', { status: 'ended' })]));
+  const text = words();
+  expect(text.indexOf('From chats that have ended')).toBeGreaterThan(-1);
+  expect(text.indexOf('line of old')).toBeGreaterThan(text.indexOf('From chats that have ended'));
+  expect(text.indexOf('line of left')).toBeGreaterThan(text.indexOf('From terminals that have ended'));
+  expect(text.indexOf('line of left')).toBeLessThan(text.indexOf('From chats that have ended'));
+});
+it('waits for both lists before it opens one', async () => {
+  await show(repo([s('a')], [], null));
+  expect(words()).toContain('Loading…');
 });

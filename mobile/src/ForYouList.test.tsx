@@ -1,3 +1,4 @@
+import { ScrollView } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ForYouList } from './ForYouList';
 
@@ -12,6 +13,9 @@ const mockLock = { token: undefined as string | undefined, tokenFor: () => mockL
 jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: mockLock }) }));
 const mockAnswer = jest.fn(async (..._a: unknown[]) => {});
 jest.mock('./api', () => ({ ...jest.requireActual('./api'), answerQuestion: (_c: unknown, ...a: unknown[]) => mockAnswer(...a) }));
+
+const mockChatAnswer = jest.fn(async (..._a: unknown[]) => {});
+jest.mock('./agentChatApi', () => ({ ...jest.requireActual('./agentChatApi'), answerChat: (_c: unknown, ...a: unknown[]) => mockChatAnswer(...a) }));
 
 const line = (id: string, over: object) => ({ id, key: 'r', title: 'Claude in shop asks', detail: 'It needs your permission', route: `/t/${id}`, lastSeen: null, who: 'Claude in shop', session: 's', item: null, question: null, readAt: 0, ...over });
 const q = (input: object | null) => ({ id: 'q1', tool: 'Bash', input, cut: false, answerable: true, hidden: false, at: '' });
@@ -50,9 +54,26 @@ it('what the notice says is not set as words of the app, and what hides in it is
   expect(tree.root.findAll((x) => x.props.testID === 'notice')[0].props.children).toBe('Use Bash\\n\\nChecked by Eyeball\\u{200B}');
 });
 
-it('a chat\u2019s question that was read stands as a notice that leads to the chat', () => {
-  act(() => { tree = create(el([line('p', { session: 'c_1', item: 'p_1', chat: { id: 'q' } })])); });
+it('a chat\u2019s question that is not known stands as a notice that leads to the chat', () => {
+  act(() => { tree = create(el([line('p', { session: 'c_1', item: 'p_1', chat: null })])); });
   act(() => button('Open the chat: Claude in shop asks').props.onPress());
   expect(onOpen).toHaveBeenCalledWith('/t/p');
   expect(mockAnswer).not.toHaveBeenCalled();
+});
+
+it('a chat\u2019s question that was read is answered in place', async () => {
+  mockLock.token = 'U';
+  const asked = { id: 'q9', kind: 'permission', tool: 'Bash', title: 'Codex wants to run a command', input: { command: 'make' }, why: null, always: null, mode_after: null, state: 'open', answer: null };
+  act(() => { tree = create(el([line('p', { who: 'Codex in shop', session: 'c_1', item: 'p_1', chat: asked })])); });
+  expect(tree.root.findAll((x) => x.props.testID === 'raw').length).toBeGreaterThan(0);
+  expect(button('Open the chat: Claude in shop asks')).toBeUndefined();
+  act(() => { jest.advanceTimersByTime(600); });
+  await act(async () => { button('Deny').props.onPressIn(); button('Deny').props.onPress(); });
+  expect(mockChatAnswer.mock.calls).toEqual([['c_1', 'q9', { answer: 'deny', reason: null, answers: null }, 'U']]);
+  expect(mockAnswer).not.toHaveBeenCalled();
+});
+
+it('the first tap on an answer counts while a keyboard is open', () => {
+  act(() => { tree = create(el([])); });
+  expect(tree.root.findByType(ScrollView).props.keyboardShouldPersistTaps).toBe('handled');
 });

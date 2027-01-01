@@ -294,3 +294,12 @@ it('a failure for a chat that was left is not heard of', async () => {
   await asked.refuse(new ApiError('unreachable', 'no'));
   await expect(asked.done()).resolves.toBeUndefined();
 });
+
+it.each([
+  ['no_password', 'no_password'], ['locked_out', 'locked_out'], ['locked', null],
+] as const)('a ticket refused with %s says why no unlock would mend it', async (lockReason, refusal) => {
+  mockTicket.mockRejectedValue(new ApiError('locked', 'x', lockReason));
+  await draw();
+  expect(got.phase).toBe('locked');
+  expect(got.refusal).toBe(refusal);
+});

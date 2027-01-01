@@ -374,7 +374,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
         <View key={i} style={styles.piece}>
           {b.label !== null && <Text style={[styles.label, { color: colors.muted }]}>{b.label}</Text>}
           {b.name !== null && <Said parts={b.name} style={styles.label} color={colors.muted} />}
-          {b.text.length > 0 && <Raw parts={b.text} large={b.large} />}
+          {b.text.length > 0 && (b.lines ? <Lines parts={b.text} /> : <Raw parts={b.text} large={b.large} />)}
         </View>
       ))}
     </>
@@ -390,6 +390,31 @@ function useSpelled(parts: Part[]): ReactNode[] {
 function Raw({ parts, large = false }: { parts: Part[]; large?: boolean }) {
   const colors = useColors();
   return <Text testID="raw" selectable style={[styles.mono, large && styles.large, { color: colors.text }]}>{useSpelled(parts)}</Text>;
+}
+
+/** The lines of a change of a file, each by itself: what wraps stands past the sign, so that it does not pass for a
+ * line of its own. */
+function Lines({ parts }: { parts: Part[] }) {
+  const lines: Part[][] = [[]];
+  for (const { text, mark } of parts) {
+    text.split('\n').forEach((t, n) => {
+      if (n > 0) lines.push([]);
+      if (t !== '') lines[lines.length - 1].push({ text: t, mark });
+    });
+  }
+  return <View>{lines.map((line, i) => <Line key={i} parts={line} />)}</View>;
+}
+
+function Line({ parts: [first, ...more] }: { parts: Part[] }) {
+  const colors = useColors();
+  const sign = first && !first.mark && '+- '.includes(first.text[0]) ? first.text[0] : '';
+  const rest = !first ? [] : sign === '' ? [first, ...more] : [{ ...first, text: first.text.slice(1) }, ...more];
+  return (
+    <View testID="line" style={styles.line}>
+      <Text testID="sign" style={[styles.mono, styles.sign, { color: colors.text }]}>{sign}</Text>
+      <Text testID="text" selectable style={[styles.mono, styles.lineText, { color: colors.text }]}>{useSpelled(rest)}</Text>
+    </View>
+  );
 }
 
 /** Words of Claude's in the letters of the app, only ever inside a frame. */
@@ -451,6 +476,9 @@ const styles = StyleSheet.create({
   piece: { gap: 4 },
   mono: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13, lineHeight: 19 },
   large: { fontSize: 16, lineHeight: 23 },
+  line: { flexDirection: 'row' },
+  sign: { width: 16 },
+  lineText: { flex: 1, minWidth: 0 },
   more: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   link: { textDecorationLine: 'underline' },
   answers: { flexDirection: 'row', gap: 12 },

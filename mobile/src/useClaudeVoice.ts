@@ -1,7 +1,9 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, isApiError, sendVoiceClip, terminalFlagsOf, type TerminalFlags } from './api';
+import { hearClip, sendMessage } from './agentChatApi';
+import { isChatId, notSent } from './agentChats';
+import { getConfig, isApiError, sendVoiceClip, terminalFlagsOf, VoiceUploadError, type TerminalFlags } from './api';
 import { readyText } from './chat';
 import { startPolling } from './polling';
 import type { OpenRepo } from './RepoScreen';
@@ -25,7 +27,22 @@ export function useTerminalFlags({ conn }: OpenRepo): TerminalFlags | null {
   return flags;
 }
 
-/** Spoken messages to the Claude sessions of a repo, with the terminal's unlock. Render `sheet`. */
+/** A clip for a chat: heard on the computer, and its words sent as a message, never as an answer. */
+async function sayToChat(conn: OpenRepo['conn'], id: string, clip: Blob, token: string | undefined) {
+  const text = await hearClip(conn, id, clip, token).catch((e) => {
+    if (isApiError(e, 'locked')) throw e;
+    throw new Error(isApiError(e, 'unreachable') ? 'Not sent: the computer does not answer.' : notSent(e));
+  });
+  if (text.trim() === '') return { text, injected: false };
+  await sendMessage(conn, id, text, token).catch((e) => {
+    if (isApiError(e, 'locked')) throw e;
+    // With the words, so that they are not lost with the take.
+    throw new VoiceUploadError(notSent(e), text, null);
+  });
+  return { text, injected: true };
+}
+
+/** Spoken messages to the Claude sessions and the chats of a repo, with the terminal's unlock. Render `sheet`. */
 export function useClaudeVoice({ conn, computer }: OpenRepo) {
   const lock = useTerminalLock();
   const { ask, sheet } = useUnlockPrompt();
@@ -33,11 +50,15 @@ export function useClaudeVoice({ conn, computer }: OpenRepo) {
   now.current = { conn, lock };
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const { conn: c, lock: { state } } = now.current;
+    const token = state.tokenFor(c);
     try {
-      return await sendVoiceClip(c, target.session, clip, state.tokenFor(c));
+      if (isChatId(target.session)) return await sayToChat(c, target.session, clip, token);
+      return await sendVoiceClip(c, target.session, clip, token);
     } catch (e) {
-      // The computer ended the unlock: forget it, so that the card asks again.
-      if (isApiError(e, 'locked')) state.forget(c);
+      // The computer ended the unlock: forget it, so that the card asks again. A chat's says which refusal it is, and
+      // forgets only the one that was refused.
+      if (isApiError(e, 'locked') && !isChatId(target.session)) state.forget(c);
+      else if (isApiError(e, 'locked') && e.lockReason === 'locked') state.forget(c, token);
       throw e;
     }
   }, []), useCallback(() => {

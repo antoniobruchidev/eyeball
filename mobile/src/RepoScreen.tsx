@@ -28,7 +28,7 @@ export interface OpenRepo {
 }
 
 const TITLES: Record<RepoPage, string> = {
-  claude: 'Claude', chat: 'Chat', checks: 'Checks', check: 'Check', room: 'Room', terminal: 'Terminal', files: 'Files', file: 'File', services: 'Services',
+  claude: 'Chats', chat: 'Chat', checks: 'Checks', check: 'Check', room: 'Room', terminal: 'Terminal', files: 'Files', file: 'File', services: 'Services',
   device: 'Devices',
 };
 

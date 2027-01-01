@@ -1,5 +1,5 @@
 import type { ChatRow } from './agentChatApi';
-import type { InboxItem } from './api';
+import { isApiError, type InboxItem } from './api';
 import type { ChatRead } from './forYou';
 
 /** A chat's id begins so; a terminal's never does. */
@@ -23,6 +23,12 @@ export function chatLine(row: ChatRow): string {
 
 export function runningChats(rows: ChatRow[]): ChatRow[] {
   return rows.filter((r) => r.status !== 'ended');
+}
+
+/** What is said where a message did not go, or may not have. */
+export function notSent(e: unknown): string {
+  if (isApiError(e, 'unreachable')) return 'It is not known whether your message arrived. Look at the chat before you send it again.';
+  return `Not sent: ${isApiError(e) ? e.message : 'something went wrong.'}`;
 }
 
 /** Whose notice it is. A chat may have left the list and kept its notice: then only the words of a question say it,

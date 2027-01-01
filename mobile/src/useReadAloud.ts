@@ -9,7 +9,7 @@ import { useServers } from './ServersContext';
 import { useReplyPlayer } from './useReplyPlayer';
 
 /** Reads a repo's replies aloud, one at a time and only after a tap. One heard to its end leaves the list. */
-export function useReadAloud(repo: OpenRepo): { state: PlayerState; dispatch: Dispatch<PlayerEvent>; play: (item: InboxItem) => Promise<void>; read: (reply: Reply) => void } {
+export function useReadAloud(repo: OpenRepo): { state: PlayerState; dispatch: Dispatch<PlayerEvent>; play: (item: InboxItem) => Promise<void>; read: (reply: Reply) => void; readFrom: (load: () => Promise<Reply>) => Promise<void> } {
   const { dismiss } = useServers();
   const { key, conn, status } = repo;
   const items = useRef(status.items);
@@ -35,12 +35,18 @@ export function useReadAloud(repo: OpenRepo): { state: PlayerState; dispatch: Di
     dispatch({ type: 'arrived', reply, autoplay });
   }, [dispatch]);
 
-  const play = useCallback(async (item: InboxItem) => {
+  /** Reads what `load` brings, if this screen is still the one in front when it comes. */
+  const readFrom = useCallback(async (load: () => Promise<Reply>) => {
     if (AppState.currentState !== 'active') return;
-    const detail = await getInboxItem(conn, item.id);
+    const reply = await load();
     if (!alive.current || !front.current) return;
-    read({ id: detail.id, created_at: detail.created_at, markdown: detail.markdown ?? '', segments: detail.segments ?? [] });
-  }, [conn, read]);
+    read(reply);
+  }, [read]);
 
-  return { state, dispatch, play, read };
+  const play = useCallback((item: InboxItem) => readFrom(async () => {
+    const detail = await getInboxItem(conn, item.id);
+    return { id: detail.id, created_at: detail.created_at, markdown: detail.markdown ?? '', segments: detail.segments ?? [] };
+  }), [conn, readFrom]);
+
+  return { state, dispatch, play, read, readFrom };
 }

@@ -1,25 +1,28 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { chatSocketUrl, chatTicket, earlierItems } from './agentChatApi';
-import { isApiError, terminalSocketHeaders } from './api';
+import { isApiError, terminalSocketHeaders, type LockReason } from './api';
 import { ChatLink, LOCKED_CLOSE_CODE, type ChatPhase } from './chatSocket';
 import { addEarlier, EMPTY_VIEW, oldest, reduce, type ChatViewState } from './chatView';
 import type { OpenRepo } from './RepoScreen';
 import type { WebSocketCtor } from './shellSocket';
 import { useTerminalLock } from './TerminalLockContext';
 
-interface Got { key: string; view: ChatViewState; phase: ChatPhase }
+type Refusal = Exclude<LockReason, 'locked'> | null;
+interface Got { key: string; view: ChatViewState; phase: ChatPhase; refusal: Refusal }
 
-/** One chat, followed live while the app is in front. With the unlock what it showed goes. `again` connects at once. */
+/** One chat, followed live while the app is in front. With the unlock what it showed goes. `again` connects at once.
+ * `refusal`: why it is `locked` where no unlock mends that. */
 export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
   view: ChatViewState;
   phase: ChatPhase;
+  refusal: Refusal;
   loadEarlier(): Promise<void>;
   again(): void;
 } {
   const { state: lock } = useTerminalLock();
   const key = `${conn.host}:${conn.port} ${conn.token} ${id}`;
-  const empty: Got = { key, view: EMPTY_VIEW, phase: 'connecting' };
+  const empty: Got = { key, view: EMPTY_VIEW, phase: 'connecting', refusal: null };
   const [got, setGot] = useState(empty);
   const mine = got.key === key ? got : empty;
   const latest = useRef({ conn, view: mine.view });
@@ -29,7 +32,7 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
   const era = useRef(0);
 
   const put = useCallback((change: (prev: Got) => Partial<Got>) => setGot((prev) => {
-    const own: Got = prev.key === key ? prev : { key, view: EMPTY_VIEW, phase: 'connecting' };
+    const own: Got = prev.key === key ? prev : { key, view: EMPTY_VIEW, phase: 'connecting', refusal: null };
     return { ...own, ...change(own) };
   }), [key]);
 
@@ -44,6 +47,7 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
         return chatTicket(c, id, token).catch((e: unknown) => {
           // Not for `no_password` or `locked_out`, which no unlock mends.
           if (isApiError(e, 'locked') && e.lockReason === 'locked') forget(c, token);
+          else if (isApiError(e, 'locked')) put(() => ({ refusal: e.lockReason as Refusal }));
           throw e;
         });
       },
@@ -69,7 +73,7 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
       onFrame: (frame) => put((prev) => ({ view: reduce(prev.view, frame) })),
       onPhase: (phase) => {
         if (phase !== 'locked') {
-          put(() => ({ phase }));
+          put(() => ({ phase, refusal: null }));
           return;
         }
         era.current += 1;
@@ -114,5 +118,5 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
 
   const again = useCallback(() => link.current?.link.start(), []);
 
-  return { view: mine.view, phase: mine.phase, loadEarlier, again };
+  return { view: mine.view, phase: mine.phase, refusal: mine.refusal, loadEarlier, again };
 }
