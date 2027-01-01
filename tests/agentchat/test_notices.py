@@ -99,6 +99,41 @@ def test_no_reply_notice_when_stopped_or_when_a_message_goes_next_or_without_a_r
     with_chat(db, test)
 
 
+def test_a_blank_reply_does_not_hide_the_real_one_of_the_turn(db):
+    async def test(chat, agent, chats, buzzes):
+        await turn(chat, agent, reply("r1", "The answer"), reply("r2", ""), reply("r3", " \n "))
+        assert [row["markdown"] for row in rows(db)] == ["The answer"]
+
+    with_chat(db, test)
+
+
+def test_a_turn_with_only_a_blank_reply_leaves_no_notice(db):
+    async def test(chat, agent, chats, buzzes):
+        await turn(chat, agent, reply("r1", "  \n"))
+        assert rows(db) == [] and buzzes == []
+
+    with_chat(db, test)
+
+
+@pytest.mark.parametrize("stopped_before", [False, True])
+def test_a_turn_that_ends_before_its_message_is_handed_over(db, stopped_before):
+    """A message that waits goes next, so there is no notice; one that Stop holds back does not."""
+    async def test(chat, agent, chats, buzzes):
+        agent.gates["send"] = asyncio.Event()
+        await chat.send("go")
+        await chat.send("and then this")
+        if stopped_before:
+            stopping = asyncio.create_task(chat.stop())
+            await settle()
+        await agent.tell(reply(), DONE)
+        assert [row["markdown"] for row in rows(db)] == (["Hello"] if stopped_before else [])
+        agent.open_gates()
+        if stopped_before:
+            await stopping
+
+    with_chat(db, test)
+
+
 @pytest.mark.parametrize("changes, message", [
     ({}, "Claude wants to use Bash"),
     ({"tool": "mcp__a\nb__" + "x" * 80}, "Claude wants to use " + ("mcp__a b__" + "x" * 80)[:60]),

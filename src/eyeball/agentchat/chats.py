@@ -116,7 +116,7 @@ class Chat:
         self._unheard = unheard
         self._files_key = files_key
         self._notices = notices
-        self._reply: str | None = None  # the last finished one of the turn that runs
+        self._reply: str | None = None  # the last finished one with text of the turn that runs
         # By id, those that the owner gave to this chat. Only here is it known which may be sent, and where they are.
         self._unsent_files: dict[str, Attachment] = {}
         self._sent_files: set[str] = set()  # also of messages that wait
@@ -622,7 +622,7 @@ class Chat:
             case ItemEvent():
                 self._put(copy.deepcopy(event.item))
                 self._note_turn()
-                if event.item["t"] == "reply" and event.item["done"]:
+                if event.item["t"] == "reply" and event.item["done"] and event.item["text"].strip():
                     self._reply = event.item["text"]
             case PieceEvent():
                 if item := self._items.get(event.id):
@@ -666,7 +666,9 @@ class Chat:
                 reply = self._reply
                 self._turn_over()
                 self._send_next()
-                if reply is not None and not event.stopped and self._status() == "idle":
+                # A message may wait although idle: the one before it is still being handed over.
+                waits = any(message.id not in self._held for message in self._waiting)
+                if reply is not None and not event.stopped and self._status() == "idle" and not waits:
                     self._notify(lambda notices: notices.replied(self.id, reply))
                 self._tell_state()
                 if self._looking_up:
