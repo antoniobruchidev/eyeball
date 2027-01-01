@@ -851,8 +851,11 @@ export class UnlockRefused extends Error {
   }
 }
 
+/** `backgroundMs`: how long the app may be in the background before it locks. An older computer says nothing: 0, at once. */
+export interface Unlocked { token: string; backgroundMs: number }
+
 /** Trade the terminal password for an unlock token (kept in memory only). Throws `UnlockRefused` on a refusal. */
-export async function unlockTerminal(conn: Connection, password: string): Promise<string> {
+export async function unlockTerminal(conn: Connection, password: string): Promise<Unlocked> {
   const res = await send(conn, '/api/terminal/unlock', {
     method: 'POST',
     headers: apiHeaders(conn, true),
@@ -862,7 +865,7 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
   // A phone that is not let in says nothing about the password.
   const refusal = await deviceRefusal(res);
   if (refusal) throw refusal;
-  let body: { detail?: unknown; token?: unknown; remaining?: unknown; locked_out?: unknown; no_password?: unknown } = {};
+  let body: { detail?: unknown; token?: unknown; background_seconds?: unknown; remaining?: unknown; locked_out?: unknown; no_password?: unknown } = {};
   try {
     body = await res.json();
   } catch {
@@ -876,7 +879,8 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
   }
   if (!res.ok) throw new ApiError('server', typeof body.detail === 'string' ? body.detail : `Something went wrong on the computer (HTTP ${res.status})`);
   if (typeof body.token !== 'string') throw new ApiError('server', 'The computer did not issue an unlock token');
-  return body.token;
+  const { token, background_seconds: seconds } = body;
+  return { token, backgroundMs: typeof seconds === 'number' && seconds > 0 ? seconds * 1000 : 0 };
 }
 
 /** Lock the terminal again on that server; the token goes in the header. */

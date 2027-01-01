@@ -1,5 +1,6 @@
 import { Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
+  AppState,
   BackHandler, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View,
 } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -116,7 +117,16 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
     }, latest.current.unlockToken);
     link.current = l;
     l.attach();
+    let away = false;
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'background') away = true;
+      else if (state === 'active' && away) {
+        away = false;
+        l.appReturned();
+      }
+    });
     return () => {
+      app.remove();
       l.dispose();
       if (link.current === l) link.current = null;
     };

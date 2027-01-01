@@ -116,7 +116,8 @@ Reading a chat needs the
 the app shows only that the chat is there and what it is doing. When the app
 locks, what the chat showed goes from the screen, and it is back once you unlock.
 Reading or watching alone doesn't keep the phone unlocked: 10 minutes after the
-last thing you did, such as writing or answering, it asks for the password again.
+last thing you did, such as writing or answering, it asks for the password again. You
+can [make that longer](terminal.md#how-long-an-unlock-lasts).
 
 Replies that came to the phone as notices are read without the password: their
 first lines show on **For you** and the Chats list, and a reply of a chat that is

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { QrCode } from '../components/ConnectPhone'
 import { DevicesPanel } from '../components/DevicesPanel'
+import { LockTimes } from '../components/LockTimes'
 import { errorCopy } from '../components/UnlockPrompt'
 import { qrSvg } from '../lib/qr'
 import * as api from './api'
@@ -47,7 +48,9 @@ export function DevicesDialog({ alone, devices, problem, onChanged, onConnectPho
       {!alone && note === null && devices === null && <p className="modal-note">Loading…</p>}
       {devices !== null && (
         <DevicesPanel machineWide above={note} list={devices} onChanged={() => void onChanged()}
-          onConnectPhone={onConnectPhone} />
+          onConnectPhone={onConnectPhone}>
+          <LockTimes />
+        </DevicesPanel>
       )}
     </Dialog>
   )

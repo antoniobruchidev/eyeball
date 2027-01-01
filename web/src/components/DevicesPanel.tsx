@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
 import { useSettled } from '../lib/useSettled'
@@ -15,6 +15,8 @@ interface Props {
   machineWide?: boolean
   /** What is said above the panel, which moves as that comes and goes. */
   above?: string | null
+  /** What else belongs to who may do what, below the devices. */
+  children?: ReactNode
 }
 
 const KINDS: TokenKind[] = ['owner', 'tester', 'probe']
@@ -27,7 +29,7 @@ type Rotation =
  * the entry its own id changes when the same device adds another. */
 const standsFor = (device: Device, id: string) => device.id === id || !!device.ids?.includes(id)
 
-export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false, above }: Props) {
+export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false, above, children }: Props) {
   const [rotation, setRotation] = useState<Rotation | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -169,6 +171,7 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
 
       {prompt}
       {error && <p className="modal-error">{error}</p>}
+      {children}
     </div>
   )
 }

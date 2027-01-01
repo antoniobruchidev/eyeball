@@ -333,6 +333,53 @@ describe('ShellLink', () => {
     expect(views[views.length - 1]).toEqual({ t: 'note', text: "[Can't reach devbox:8443]" });
   });
 
+  it.each(['before', 'after'])('attaches again by itself when the connection was lost in the background, told %s the return', async (told) => {
+    const { l, phases } = link();
+    l.attach();
+    await flush();
+    FakeSocket.instances[0].serverOpen();
+    if (told === 'before') FakeSocket.instances[0].serverClose(1006);
+    l.appReturned();
+    if (told === 'after') FakeSocket.instances[0].serverClose(1006);
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1].serverOpen();
+    expect(phases[phases.length - 1]).toBe('open');
+  });
+
+  it('on a return it tries once, and a drop long after one is not of it', async () => {
+    const { l, phases, tick } = link();
+    l.attach();
+    await flush();
+    FakeSocket.instances[0].serverOpen();
+    l.appReturned();
+    FakeSocket.instances[0].serverClose(1006);
+    await flush();
+    FakeSocket.instances[1].serverClose(1006);
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(phases[phases.length - 1]).toBe('dropped');
+    l.revive();
+    await flush();
+    FakeSocket.instances[2].serverOpen();
+    l.appReturned();
+    tick(10_000);
+    FakeSocket.instances[2].serverClose(1006);
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(3);
+  });
+
+  it('a return leaves a locked and an ended one alone', async () => {
+    const { l } = link();
+    l.attach();
+    await flush();
+    FakeSocket.instances[0].serverOpen();
+    FakeSocket.instances[0].serverClose(4002);
+    l.appReturned();
+    await flush();
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
   it('reattaches once after an eviction, and offers Reconnect on a second within 10 s', async () => {
     const { l, phases, tick } = link();
     l.attach();

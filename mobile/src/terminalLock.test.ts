@@ -1,10 +1,12 @@
-import { ApiError, UnlockRefused } from './api';
+import { ApiError, UnlockRefused, type Unlocked } from './api';
 import { rememberKey, TerminalLockState, type LockDeps } from './terminalLock';
 import type { Connection } from './types';
 
 const a1: Connection = { host: '10.0.0.2', port: 7317, token: 't', secure: false };
 const a2: Connection = { host: '10.0.0.2', port: 7318, token: 't', secure: false };
 const b: Connection = { host: '10.0.0.9', port: 7317, token: 't', secure: false };
+
+const open = (token: string, backgroundMs = 0): Unlocked => ({ token, backgroundMs });
 
 function make(over: Partial<LockDeps> = {}) {
   const store = new Map<string, string>();
@@ -16,7 +18,7 @@ function make(over: Partial<LockDeps> = {}) {
       set: jest.fn(async (k: string, v: string) => { store.set(k, v); }),
       del: jest.fn(async (k: string) => { store.delete(k); }),
     },
-    unlockServer: jest.fn(async (c: Connection) => `tok-${c.port}`),
+    unlockServer: jest.fn(async (c: Connection) => open(`tok-${c.port}`)),
     lockServer: jest.fn(async () => {}),
     ...over,
   };
@@ -87,7 +89,7 @@ describe('TerminalLockState', () => {
 
   it('a background during a pending unlockServer leaves nothing unlocked and locks the late token', async () => {
     let issue!: (t: string) => void;
-    const { deps, state } = make({ unlockServer: jest.fn(() => new Promise<string>((r) => { issue = r; })) });
+    const { deps, state } = make({ unlockServer: jest.fn(() => new Promise<Unlocked>((r) => { issue = (t) => r(open(t)); })) });
     const pending = state.unlockHost(a1.host, [a1], 'pw', true);
     await new Promise((r) => setImmediate(r));
     state.onAppState('background');
@@ -205,7 +207,7 @@ describe('TerminalLockState', () => {
     });
 
     it('nor after a wrong one; it holds for that computer only', async () => {
-      const unlockServer = jest.fn(async (c: Connection, pw: string) => { if (pw !== 'pw') throw new UnlockRefused('wrong', 4); return `tok-${c.port}`; });
+      const unlockServer = jest.fn(async (c: Connection, pw: string) => { if (pw !== 'pw') throw new UnlockRefused('wrong', 4); return open(`tok-${c.port}`); });
       const { deps, state } = make({ unlockServer });
       await state.unlockHost(a1.host, [a1], null, false);
       await expect(state.unlockHost(a1.host, [a1], 'px', false)).resolves.toMatchObject({ kind: 'wrong' });
@@ -270,7 +272,7 @@ describe('a whole computer', () => {
   const answers = (by: Record<number, unknown>) => jest.fn(async (c: Connection, _pw: string) => {
     const a = by[c.port];
     if (a instanceof Error) throw a;
-    return `tok-${c.port}`;
+    return open(`tok-${c.port}`);
   });
 
   it('one password opens the manager first, then every running repo, also one with its own address', async () => {
@@ -357,7 +359,7 @@ describe('a whole computer', () => {
   it('a background while the repos open locks all of them again', async () => {
     const held: Array<() => void> = [];
     const { deps, state } = make({
-      unlockServer: jest.fn((c: Connection) => (c.port === 7307 ? Promise.resolve('m') : new Promise<string>((r) => { held.push(() => r(`late-${c.port}`)); }))),
+      unlockServer: jest.fn((c: Connection) => (c.port === 7307 ? Promise.resolve(open('m')) : new Promise<Unlocked>((r) => { held.push(() => r(open(`late-${c.port}`))); }))),
     });
     const pending = state.unlockComputer(manager, [a1, a2], a1, 'pw', true);
     await new Promise((r) => setImmediate(r));
@@ -367,5 +369,62 @@ describe('a whole computer', () => {
     expect([manager, a1, a2].map((c) => state.tokenFor(c))).toEqual([undefined, undefined, undefined]);
     expect((deps.lockServer as jest.Mock).mock.calls.map(([, t]) => t).sort()).toEqual(['late-7317', 'late-7318', 'm']);
     expect(deps.secure.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('a while in the background', () => {
+  const MIN = 60_000;
+  let now: jest.SpyInstance;
+  beforeEach(() => { now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000); });
+  afterEach(() => now.mockRestore());
+  const long = () => make({ unlockServer: jest.fn(async (c: Connection) => open(`tok-${c.port}`, c === b ? 0 : 30 * MIN)) });
+  const away = (state: TerminalLockState, ms: number) => {
+    state.onAppState('background');
+    now.mockReturnValue(Date.now() + ms);
+    state.onAppState('active');
+  };
+
+  it('stays unlocked where the computer allows it, and locks after that', async () => {
+    const { deps, state } = long();
+    await state.unlockHost(a1.host, [a1, a2], 'pw', false);
+    away(state, 30 * MIN - 1);
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+    expect(deps.lockServer).not.toHaveBeenCalled();
+    const seen = jest.fn();
+    state.subscribe(seen);
+    away(state, 30 * MIN);
+    expect([state.tokenFor(a1), state.tokenFor(a2)]).toEqual([undefined, undefined]);
+    expect(deps.lockServer).toHaveBeenCalledTimes(2);
+    expect(seen).toHaveBeenCalledTimes(1);
+    await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'need_password' });
+  });
+
+  it('counts from the first background, and anew after each return', async () => {
+    const { state } = long();
+    await state.unlockHost(a1.host, [a1], 'pw', false);
+    away(state, 20 * MIN);
+    away(state, 20 * MIN);
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+    state.onAppState('background');
+    now.mockReturnValue(Date.now() + 20 * MIN);
+    away(state, 20 * MIN);
+    expect(state.tokenFor(a1)).toBeUndefined();
+  });
+
+  it('a computer that does not allow it locks at once, beside one that does', async () => {
+    const { deps, state } = long();
+    await state.unlockHost(a1.host, [a1], 'pw', false);
+    await state.unlockHost(b.host, [b], 'pw', false);
+    state.onAppState('background');
+    expect([state.tokenFor(a1), state.tokenFor(b)]).toEqual(['tok-7317', undefined]);
+    expect(deps.lockServer).toHaveBeenCalledTimes(1);
+    await expect(state.unlockHost(b.host, [b], null, false)).resolves.toEqual({ kind: 'need_password' });
+  });
+
+  it('a clock that was set back locks', async () => {
+    const { state } = long();
+    await state.unlockHost(a1.host, [a1], 'pw', false);
+    away(state, -5 * MIN);
+    expect(state.tokenFor(a1)).toBeUndefined();
   });
 });

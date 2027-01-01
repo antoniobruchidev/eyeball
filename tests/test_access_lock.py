@@ -247,3 +247,57 @@ def test_a_running_server_hears_of_a_forget_made_elsewhere(a, b, token, admit):
         while a.lock.book.touch(held) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not a.lock.book.touch(held)
+
+
+# -- how long an unlock lasts -------------------------------------------------
+
+TIMES = "/api/terminal/lock-times"
+
+
+def test_the_longer_unlock_is_set_only_with_the_password(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    assert client.get(TIMES, headers=owner).json() == {"long": False}
+    r = client.put(TIMES, json={"long": True}, headers=owner)
+    assert (r.status_code, r.json()) == (403, LOCKED)
+    assert not lock.times.is_long()
+
+    unlocked = _unlocked(client, owner)
+    r = client.put(TIMES, json={"long": True}, headers=unlocked)
+    assert r.json() == {"long": True, "expires_in": 28800, "hidden_seconds": None, "background_seconds": 1800}
+    assert client.get(TIMES, headers=owner).json() == {"long": True}
+    body = _unlock(client, owner).json()
+    assert body.pop("token")
+    assert body == {"expires_in": 28800, "hidden_seconds": None, "background_seconds": 1800}
+
+
+def test_an_unlock_says_the_short_times(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    lock.password.set(PASSWORD)
+    body = _unlock(client, owner).json()
+    assert body.pop("token")
+    assert body == {"expires_in": 600, "hidden_seconds": 30, "background_seconds": 0}
+
+
+def test_a_locked_out_device_cannot_set_the_longer_unlock(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    lock.password.set(PASSWORD)
+    unlocked = _unlocked(client, owner)
+    _lock_out(client, owner)
+    r = client.put(TIMES, json={"long": True}, headers=unlocked)
+    assert (r.status_code, r.json()) == (423, LOCKED_OUT)
+    assert not lock.times.is_long()
+
+
+@pytest.mark.parametrize("body", [{}, {"long": "true"}, {"long": 1}, {"long": None}])
+def test_the_longer_unlock_is_on_or_off(client, gate, lock, admit, body):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    lock.password.set(PASSWORD)
+    assert client.put(TIMES, json=body, headers=_unlocked(client, owner)).status_code == 422
+    assert not lock.times.is_long()
+
+
+def test_a_tester_neither_reads_nor_sets_the_times(client, lock):
+    client.cookies.set(remoteauth.COOKIE, TESTER_TOK)
+    assert client.get(TIMES).status_code == 403
+    assert client.put(TIMES, json={"long": True}).status_code == 403
+    assert not lock.times.is_long()

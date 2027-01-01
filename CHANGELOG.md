@@ -15,6 +15,13 @@ own store version numbers; each release says which app versions it pairs with.
   write to them and answer their questions. It needs version 1.1.0 of the app.
 - Your phone buzzes when a chat replies or asks something. This comes with the
   server, whatever version the app is.
+- "Stay unlocked longer", in the Devices panel: the terminal password then holds for 8
+  hours without activity, a hidden page stays unlocked, and the phone app locks only
+  after 30 minutes in the background. It is off by default, and changing it needs the
+  password.
+- A "Lock now" button at the top of the dashboard, while it is unlocked.
+- On the phone, a terminal whose connection was lost in the background connects again
+  by itself.
 
 ### Changed
 

@@ -328,3 +328,48 @@ def test_closers_run_outside_the_lock(tmp_path):
     book.watch(tok, lambda: seen.append(book.valid(tok, "d")))  # re-enters the book
     book.revoke(tok)
     assert seen == [False]
+
+
+def _timed(tmp_path):
+    pw, clock, _ = _book(tmp_path)
+    times = termlock.LockTimes(tmp_path / "terminal_lock.json")
+    return clock, times, termlock.UnlockBook(pw, times=times, clock=clock)
+
+
+def test_a_longer_unlock_lasts_eight_hours_without_activity(tmp_path):
+    clock, times, book = _timed(tmp_path)
+    times.set_long(True)
+    tok = book.issue("d")
+    clock.now = 8 * 3600
+    assert book.valid(tok, "d")
+    clock.now += 1
+    assert not book.valid(tok, "d")
+
+
+def test_turning_the_longer_unlock_off_holds_for_open_unlocks_too(tmp_path):
+    clock, times, book = _timed(tmp_path)
+    times.set_long(True)
+    tok = book.issue("d")
+    ended = []
+    book.watch(tok, lambda: ended.append(True))
+    clock.now = 601
+    times.set_long(False)
+    assert not book.touch(tok)
+    book.sweep()
+    assert ended == [True]
+
+
+def test_what_a_client_is_told_about_the_times(tmp_path):
+    times = termlock.LockTimes(tmp_path / "new" / "terminal_lock.json")
+    assert times.told() == {"expires_in": 600, "hidden_seconds": 30, "background_seconds": 0}
+    times.set_long(True)
+    assert times.told() == {"expires_in": 28800, "hidden_seconds": None, "background_seconds": 1800}
+    assert times.path.stat().st_mode & 0o777 == 0o600
+    assert termlock.LockTimes(times.path).is_long()  # every server of the host
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", "{}", '{"long": "yes"}', '{"long": 1}', b"\xff"])
+def test_a_times_file_that_is_not_understood_is_the_short_time(tmp_path, text):
+    path = tmp_path / "terminal_lock.json"
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    assert not termlock.LockTimes(path).is_long()

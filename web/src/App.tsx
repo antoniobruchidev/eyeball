@@ -8,6 +8,7 @@ import type { PhoneLinkInfo } from './components/ConnectPhone'
 import type { PairAllInfo } from './lib/phoneLink'
 import { DevicePrompts } from './components/DevicePrompts'
 import { DevicesPanel } from './components/DevicesPanel'
+import { LockNow, LockTimes } from './components/LockTimes'
 import { RoomPanel } from './components/RoomPanel'
 import { CheckPane } from './components/CheckPane'
 import { FilesPanel } from './components/FilesPanel'
@@ -604,7 +605,9 @@ export default function App() {
         )
       case 'devices':
         return deviceList ? (
-          <DevicesPanel list={deviceList} onChanged={refreshDevices} onConnectPhone={openPhone} />
+          <DevicesPanel list={deviceList} onChanged={refreshDevices} onConnectPhone={openPhone}>
+            <LockTimes />
+          </DevicesPanel>
         ) : null
       case 'room':
         return (
@@ -689,6 +692,7 @@ export default function App() {
             onError={setError}
           />
         )}
+        <LockNow />
         {phone && (
           <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} all={phone.all} onClose={() => { resetPhone(); setPhone(null) }} />
         )}

@@ -25,6 +25,11 @@ PER_DEVICE_LIMIT = 5
 GLOBAL_LIMIT = 20
 GLOBAL_WINDOW_SECONDS = 3600
 IDLE_SECONDS = 600
+LONG_IDLE_SECONDS = 8 * 3600
+# How long a page may be hidden, and the phone's app in the background. They
+# lock themselves; None: never for that.
+HIDDEN_SECONDS = 30
+LONG_BACKGROUND_SECONDS = 1800
 
 log = logging.getLogger("eyeball")
 
@@ -119,6 +124,47 @@ class PasswordFile:
         except (ValueError, OverflowError):
             return False
         return hmac.compare_digest(actual, expected)
+
+
+class LockTimes:
+    """Whether an unlock lasts longer, for every server of the host: `{"long": bool}`.
+
+    Read each time, as another server may have written it. Anything that is not understood is the short time.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def is_long(self) -> bool:
+        try:
+            found = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(found, dict) and found.get("long") is True
+
+    def set_long(self, long: bool) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"long": long}, f)
+            os.replace(tmp, self.path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def idle_seconds(self) -> float:
+        return LONG_IDLE_SECONDS if self.is_long() else IDLE_SECONDS
+
+    def told(self) -> dict:
+        """What a client learns with its unlock."""
+        long = self.is_long()
+        return {
+            "expires_in": LONG_IDLE_SECONDS if long else IDLE_SECONDS,
+            "hidden_seconds": None if long else HIDDEN_SECONDS,
+            "background_seconds": LONG_BACKGROUND_SECONDS if long else 0,
+        }
 
 
 class _Corrupt(Exception):
@@ -280,11 +326,11 @@ class UnlockBook:
     def __init__(
         self,
         password: PasswordFile,
-        idle_seconds: float = IDLE_SECONDS,
+        times: LockTimes | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._password = password
-        self._idle = idle_seconds
+        self._times = times
         self._clock = clock
         self._lock = threading.Lock()
         self._tokens: dict[str, _Unlock] = {}
@@ -303,11 +349,14 @@ class UnlockBook:
         if entry is not None:
             out.extend(entry.closers.values())
 
-    def _is_live(self, entry: _Unlock, stamp: str | None, now: float) -> bool:
+    def _idle(self) -> float:
+        return IDLE_SECONDS if self._times is None else self._times.idle_seconds()
+
+    def _is_live(self, entry: _Unlock, stamp: str | None, now: float, idle: float) -> bool:
         return (
             stamp is not None
             and entry.stamp == stamp
-            and now - entry.last <= self._idle
+            and now - entry.last <= idle
         )
 
     def issue(self, device_key: str) -> str:
@@ -320,13 +369,13 @@ class UnlockBook:
     def valid(self, token: str | None, device_key: str) -> bool:
         if token is None:
             return False
-        stamp = self._password.stamp()
+        stamp, idle = self._password.stamp(), self._idle()
         closers: list[Callable[[], None]] = []
         with self._lock:
             entry = self._tokens.get(token)
             if entry is None:
                 return False
-            ok = self._is_live(entry, stamp, self._clock()) and hmac.compare_digest(
+            ok = self._is_live(entry, stamp, self._clock(), idle) and hmac.compare_digest(
                 entry.device_key.encode(), device_key.encode()
             )
             if not ok:  # expired, stale or presented by another device: it is dead
@@ -339,14 +388,14 @@ class UnlockBook:
 
         Not bound to a device: callers that need that use `valid`.
         """
-        stamp = self._password.stamp()
+        stamp, idle = self._password.stamp(), self._idle()
         with self._lock:
             entry = self._tokens.get(token)
             if entry is None:
                 return False
             now = self._clock()
             # An idle-expired or stale token stays dead; only `valid`/`sweep` drop it.
-            if not self._is_live(entry, stamp, now):
+            if not self._is_live(entry, stamp, now, idle):
                 return False
             entry.last = now
             return True
@@ -394,11 +443,11 @@ class UnlockBook:
         return unwatch
 
     def sweep(self) -> None:
-        stamp = self._password.stamp()
+        stamp, idle = self._password.stamp(), self._idle()
         closers: list[Callable[[], None]] = []
         with self._lock:
             now = self._clock()
-            for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now)]:
+            for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now, idle)]:
                 self._drop_locked(token, closers)
         self._fire(closers)
 
@@ -415,7 +464,8 @@ class TerminalLock:
         self.server_id = server_id
         self.password = PasswordFile(self.dir / "terminal_password")
         self.ledger = FailureLedger(self.dir / "terminal_failures.json")
-        self.book = UnlockBook(self.password)
+        self.times = LockTimes(self.dir / "terminal_lock.json")
+        self.book = UnlockBook(self.password, self.times)
 
     @classmethod
     def default(cls, server_id: str) -> "TerminalLock":

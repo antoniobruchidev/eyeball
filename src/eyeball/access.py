@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from . import devices as devices_mod, hostservers, pairall, remoteauth, termlock
 from .errors import Conflict, NotFound, PermissionDenied, TerminalLocked, ValidationError
@@ -56,6 +56,10 @@ _TERMINAL_LOCKED_BODIES = {
 class UnlockBody(BaseModel):
     # Bounded so a huge body cannot buy a long scrypt run.
     password: str = Field(max_length=1024)
+
+
+class LockTimesBody(BaseModel):
+    long: StrictBool
 
 
 class AllowDeviceBody(BaseModel):
@@ -430,7 +434,7 @@ def install_access_routes(
                 )
             if lock.password.verify(body.password):
                 lock.ledger.record_success(key)
-                return {"token": lock.book.issue(key), "expires_in": termlock.IDLE_SECONDS}
+                return {"token": lock.book.issue(key), **lock.times.told()}
             count = lock.ledger.record_failure(key)
         device = remoteauth.device_of(request.scope)
         name = device["name"] if device is not None else "a remote client"
@@ -449,6 +453,18 @@ def install_access_routes(
                 "remaining": max(0, termlock.PER_DEVICE_LIMIT - count),
             },
         )
+
+    @app.get("/api/terminal/lock-times", dependencies=[Depends(_from_the_dashboard)])
+    def lock_times(request: Request):
+        _owner_only(request, "the terminal lock")
+        return {"long": lock.times.is_long()}
+
+    @app.put("/api/terminal/lock-times", dependencies=locked)
+    def set_lock_times(body: LockTimesBody, request: Request):
+        """For every server of this host, and every device."""
+        _owner_only(request, "the terminal lock")
+        lock.times.set_long(body.long)
+        return {"long": body.long, **lock.times.told()}
 
     @app.post(
         "/api/terminal/lock",

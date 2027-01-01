@@ -1,7 +1,7 @@
 /** The terminal lock, browser side: a remote dashboard types the terminal
  * password once and holds the server's unlock token in this module's
- * memory, nowhere else. A reload, a closed tab or `installHiddenLock`'s
- * grace period all drop it; the password itself is never kept. */
+ * memory, nowhere else. A reload, a closed tab and, unless the longer unlock
+ * is on, `installHiddenLock`'s grace period all drop it; the password itself is never kept. */
 
 export const UNLOCK_HEADER = 'x-eyeball-terminal-unlock'
 export const HIDDEN_GRACE_MS = 30_000
@@ -34,6 +34,10 @@ export class LockedError extends Error {
 }
 
 let token: string | null = null
+/** Whether a hidden page locks itself: as the server said with the unlock. An older one says nothing. */
+let locksHidden = true
+
+const saysLocksHidden = (body: { hidden_seconds?: unknown }) => body.hidden_seconds !== null
 const listeners = new Set<() => void>()
 
 function notify() {
@@ -67,6 +71,7 @@ export async function unlock(password: string): Promise<void> {
   if (response.ok) {
     // Loopback answers `token: null`: nothing is gated there, nothing to hold.
     token = typeof body.token === 'string' ? body.token : null
+    locksHidden = saysLocksHidden(body)
     notify()
     return
   }
@@ -94,10 +99,43 @@ export function lock(): void {
   }).catch(() => {})
 }
 
+/** `lock`, for a page that has been hidden a while: not where the longer unlock is on. */
+export function lockHidden(): void {
+  if (locksHidden) lock()
+}
+
+/** The longer unlock, for the whole computer. Null where there is no lock, or the server is older. */
+export async function fetchLongUnlock(): Promise<boolean | null> {
+  const response = await fetch('/api/terminal/lock-times', { headers: DASHBOARD_HEADERS })
+  if (!response.ok) return null
+  const body = await response.json() as { long?: unknown }
+  return typeof body.long === 'boolean' ? body.long : null
+}
+
+/** Needs the unlock. This page follows at once, others with their next unlock. */
+export async function saveLongUnlock(long: boolean): Promise<void> {
+  const response = await fetch('/api/terminal/lock-times', {
+    method: 'PUT', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() }, body: JSON.stringify({ long }),
+  })
+  const body = await response.json().catch(() => ({} as Record<string, unknown>))
+  if (response.ok) {
+    locksHidden = saysLocksHidden(body)
+    return
+  }
+  const detail = typeof body.detail === 'string' ? body.detail : 'could not save'
+  if (isLockedResponse(body)) {
+    lock()
+    throw new LockedError(detail)
+  }
+  if (body.locked_out === true) throw new UnlockError('locked_out', detail)
+  if (body.no_password === true) throw new UnlockError('no_password', detail)
+  throw new Error(detail)
+}
+
 /** Lock once the page has been hidden for `graceMs`; coming back first
  * cancels it. Returns the uninstall function. */
 export function installHiddenLock(doc: Document = document, graceMs = HIDDEN_GRACE_MS): () => void {
-  return onceHidden(lock, doc, graceMs)
+  return onceHidden(lockHidden, doc, graceMs)
 }
 
 /** `act` whenever the page has been hidden for `graceMs`; returns the

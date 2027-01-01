@@ -143,6 +143,8 @@ export interface ShellLinkDeps {
 }
 
 const EVICTION_WINDOW_MS = 10_000;
+/** How long after the app's return a drop is still that of its time in the background. */
+const RETURN_WINDOW_MS = 10_000;
 const REVIVABLE: LinkPhase[] = ['locked', 'reconnect', 'refused', 'dropped'];
 
 /** One terminal view's attachment: at most one live socket, a fresh screen on every attach
@@ -156,6 +158,7 @@ export class ShellLink {
   private size: { cols: number; rows: number } | null = null;
   private unlock: string | undefined;
   private ownLoss = false;
+  private returnedAt: number | null = null;
 
   /** `unlock` is the host's unlock token when the link is made, so the first loss is seen as one. */
   constructor(private readonly deps: ShellLinkDeps, unlock?: string) {
@@ -187,7 +190,7 @@ export class ShellLink {
         socket.open();
       },
       (e: unknown) => {
-        if (gen !== this.gen) return;
+        if (gen !== this.gen || this.attachedOnReturn()) return;
         this.deps.view({ t: 'note', text: `[${e instanceof Error ? e.message : 'could not attach'}]` });
         this.setPhase('dropped');
       },
@@ -197,6 +200,20 @@ export class ShellLink {
   /** Attaches again if the link is waiting on the user (locked, or a reconnect offered); otherwise nothing. */
   revive(): void {
     if (this.phase !== null && REVIVABLE.includes(this.phase)) this.attach();
+  }
+
+  /** The app is back. What was lost in the background is attached again without asking: a drop that is known, or one
+   * that the phone tells only now. Once, so a computer that is away brings the Reconnect button. */
+  appReturned(): void {
+    if (this.phase === 'dropped') this.attach();
+    else this.returnedAt = this.deps.now();
+  }
+
+  private attachedOnReturn(): boolean {
+    const just = this.returnedAt !== null && this.deps.now() - this.returnedAt < RETURN_WINDOW_MS;
+    this.returnedAt = null;
+    if (just) this.attach();
+    return just;
   }
 
   /** The host's unlock token, as it is now. A token arriving revives a Locked link. A token going away (a background
@@ -274,6 +291,7 @@ export class ShellLink {
         this.setPhase('refused');
         return;
       case 'dropped':
+        if (this.attachedOnReturn()) return;
         this.deps.view({ t: 'note', text: '[disconnected]' });
         this.setPhase('dropped');
         return;

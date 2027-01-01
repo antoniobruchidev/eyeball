@@ -1,5 +1,5 @@
 import type { AppStateStatus } from 'react-native';
-import { isApiError, UnlockRefused } from './api';
+import { isApiError, UnlockRefused, type Unlocked } from './api';
 import { lanes } from './lanes';
 import type { Connection } from './types';
 
@@ -23,7 +23,7 @@ export interface LockDeps {
     set(key: string, value: string): Promise<void>;
     del(key: string): Promise<void>;
   };
-  unlockServer(conn: Connection, password: string): Promise<string>;
+  unlockServer(conn: Connection, password: string): Promise<Unlocked>;
   lockServer(conn: Connection, token: string): Promise<void>;
 }
 
@@ -43,7 +43,9 @@ const connKey = (c: Connection) => `${c.host}:${c.port}`;
 /** Unlock tokens and the typed password live here, in memory, and nowhere else.
  * Only a ticked "Remember" writes the password to the secure store. */
 export class TerminalLockState {
-  private tokens = new Map<string, { conn: Connection; token: string }>();
+  private tokens = new Map<string, { conn: Connection } & Unlocked>();
+  /** Since when the app is in the background. */
+  private awaySince: number | null = null;
   private typed = new Map<string, string>();
   /** Counts system prompts in flight (biometric, and SecureStore reads and writes that ask for one). */
   private prompting = 0;
@@ -112,12 +114,12 @@ export class TerminalLockState {
 
   /** Unlocks one server. A token that arrives after a background is locked again, and `INTERRUPTED` returned. */
   private async open(conn: Connection, pw: string, stale: () => boolean): Promise<typeof INTERRUPTED | null> {
-    const token = await this.deps.unlockServer(conn, pw);
+    const { token, backgroundMs } = await this.deps.unlockServer(conn, pw);
     if (stale()) {
       this.deps.lockServer(conn, token).catch(() => {});
       return INTERRUPTED;
     }
-    this.tokens.set(connKey(conn), { conn, token });
+    this.tokens.set(connKey(conn), { conn, token, backgroundMs });
     return null;
   }
 
@@ -207,16 +209,32 @@ export class TerminalLockState {
     return missed !== undefined ? { kind: 'error', message: messageOf(missed) } : { kind: 'ok' };
   }
 
-  /** Background locks the terminal again. `inactive` is Face ID or a control-centre pull, and Android reports `background`
+  /** Background locks the terminal again: at once, or where the computer allows a while, on the return after it. The app
+   * sleeps in between, so nothing can be locked then. An unlock under way ends in either case. `inactive` is Face ID or a control-centre pull, and Android reports `background`
    * while a system dialog is up, so neither counts while the biometric prompt is open. */
   onAppState(state: AppStateStatus): void {
+    if (state === 'active' && this.awaySince !== null) {
+      // A clock that was set back counts as too long.
+      const away = Date.now() - this.awaySince;
+      this.awaySince = null;
+      this.lockAfter(away < 0 ? Infinity : away);
+    }
     if (state !== 'background' || this.prompting > 0) return;
     this.epoch += 1;
-    const held = [...this.tokens.values()];
-    this.tokens.clear();
-    this.typed.clear();
-    for (const { conn, token } of held) this.deps.lockServer(conn, token).catch(() => {});
-    if (held.length) this.changed();
+    this.awaySince ??= Date.now();
+    this.lockAfter(0);
+  }
+
+  /** Locks what may not stay open after `away` ms in the background. A typed password stays only as long as its host. */
+  private lockAfter(away: number): void {
+    const over = [...this.tokens].filter(([, held]) => away >= held.backgroundMs);
+    for (const [key, { conn, token }] of over) {
+      this.tokens.delete(key);
+      this.deps.lockServer(conn, token).catch(() => {});
+    }
+    const open = new Set([...this.tokens.values()].map(({ conn }) => conn.host));
+    for (const host of [...this.typed.keys()]) if (!open.has(host)) this.typed.delete(host);
+    if (over.length) this.changed();
   }
 
   /** The server ended this token (idle, restart, revoke): drop it so the UI asks again. With `token`, only that token

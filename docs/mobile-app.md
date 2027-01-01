@@ -235,7 +235,7 @@ for it when it is needed.
 - **Remember on this phone** keeps the password in the phone's secure store, so
   that next time your fingerprint or face is enough. Untick it to delete it.
 - The app locks when it goes to the background, and after ten minutes without
-  use. See [How long an unlock lasts](terminal.md#how-long-an-unlock-lasts).
+  use. You can make both longer on the dashboard. See [How long an unlock lasts](terminal.md#how-long-an-unlock-lasts).
 - Five wrong passwords [lock the phone out](terminal.md#wrong-passwords).
 
 If the computer has no terminal password yet, set one there with

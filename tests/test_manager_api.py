@@ -243,6 +243,7 @@ def test_no_route_can_forget_the_gates(m):
         ("POST", "/api/devices/replace"),
         ("POST", "/api/push/tokens"), ("DELETE", "/api/push/tokens"),
         ("POST", "/api/terminal/unlock"), ("POST", "/api/terminal/lock"),
+        ("GET", "/api/terminal/lock-times"),
     }
     seen = set()
     for route in m.app.routes:

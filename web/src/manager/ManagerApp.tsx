@@ -3,7 +3,8 @@ import { Attribution } from '../components/Attribution'
 import { DevicePrompts } from '../components/DevicePrompts'
 import { errorCopy } from '../components/UnlockPrompt'
 import { waiting } from '../lib/devices'
-import { lock, onceHidden } from '../lib/terminalLock'
+import { lockHidden, onceHidden } from '../lib/terminalLock'
+import { LockNow } from '../components/LockTimes'
 import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
 import { AdoptionDialog, AdoptionNotice } from './Adoption'
 import { AddRepo } from './AddRepo'
@@ -60,7 +61,7 @@ export function ManagerApp() {
   // As the dashboard: locked again after being hidden a while. What holds a
   // token goes, too; anything else may hold something typed.
   useEffect(() => onceHidden(() => {
-    lock()
+    lockHidden()
     setOpened(now => now === 'link' || now === 'phone' ? null : now)
   }), [])
 
@@ -112,6 +113,7 @@ export function ManagerApp() {
           <button type="button" className="button" onClick={() => setOpened('phone')}>Connect phone</button>
           <button type="button" className="button" onClick={() => setOpened('link')}>Open on another computer</button>
           <button type="button" className="button" onClick={() => setOpened('add')}>Add repo</button>
+          <LockNow className="button" />
         </nav>
         <Attribution />
       </header>

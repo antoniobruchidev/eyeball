@@ -236,11 +236,23 @@ phone app does this for you: you enter the password once for a computer and all
 its running repos. An unlock ends after:
 
 - 10 minutes without terminal activity
-- a page reload, or the page hidden for 30 seconds, in the browser
+- the page hidden for 30 seconds, in the browser
 - the app going to the background, on the phone
+- a page reload, or **Lock now** at the top of the page
 - Forget or Rotate of that device
 - a password change or clear
 - a restart of that server
+
+**Stay unlocked longer**, in the Devices panel, makes the first three longer: 8
+hours without activity, a hidden page doesn't lock, and the phone app locks after 30
+minutes in the background. It is off until you turn it on, which needs the terminal
+password, and it counts for every repo and device of the computer. A device that is
+unlocked already follows with its next unlock. When you turn it off, such a device
+still locks after 10 minutes without activity. The phone app does this from version
+1.1.0 on, with its latest update; an older one goes on locking at once.
+
+With it on, rely on the screen lock of your devices: whoever gets to one whose screen
+is open can run commands on your computer.
 
 A session whose unlock ends keeps running. Its window shows Locked and the
 unlock prompt, not "session ended".

@@ -729,7 +729,11 @@ describe('terminal lock', () => {
 
   it('unlockTerminal returns the token and maps each refusal', async () => {
     fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ token: 'u1', expires_in: 60 })));
-    await expect(unlockTerminal(conn, 'pw')).resolves.toBe('u1');
+    await expect(unlockTerminal(conn, 'pw')).resolves.toEqual({ token: 'u1', backgroundMs: 0 });
+    for (const [said, backgroundMs] of [[1800, 1_800_000], [0, 0], [-1, 0], ['1800', 0], [null, 0]]) {
+      fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ token: 'u1', background_seconds: said })));
+      await expect(unlockTerminal(conn, 'pw')).resolves.toEqual({ token: 'u1', backgroundMs });
+    }
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/api/terminal/unlock');
     expect(JSON.parse(init.body)).toEqual({ password: 'pw' });

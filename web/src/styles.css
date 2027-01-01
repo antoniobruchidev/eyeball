@@ -780,6 +780,8 @@ ul.chat-named { list-style: none; font-family: var(--mono); overflow-wrap: anywh
 .device-prompt-row input { flex: 1; min-width: 0; }
 
 .devices { padding: 10px 12px; font-size: 13px; overflow: auto; height: 100%; }
+.lock-times { margin-top: 16px; }
+.lock-times .modal-note { max-width: 60ch; margin: 4px 0; }
 .devices-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
 .devices-table th { text-align: left; color: var(--muted); font-weight: 500;
   font-size: 12px; padding: 4px 8px; }
