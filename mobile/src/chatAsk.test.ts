@@ -108,3 +108,49 @@ it('outcomeOf: what became of it, in short', () => {
   expect(done('allow', { kind: 'choice' }, null, { A: 'Blue', B: 'Now' })).toBe('Blue; Now');
   expect([outcomeOf(q({ state: 'gone' })), done('maybe')]).toEqual(['No longer asked', 'No longer asked']);
 });
+
+describe('chatDrawing: a change of files that Codex asks for', () => {
+  // As `_changes` of the server's `codex_items.py` makes them.
+  const changes = [
+    { path: 'a.py', kind: 'update', diff: '@@ -1,2 +1,2 @@\n keep\n-old\n+new\u202e\n' },
+    { path: 'new\nfile', kind: 'add', diff: '-one\ntwo\n' },
+    { path: 'gone.txt', kind: 'delete', diff: 'bye' },
+    { path: 'b.py', kind: 'update', moved_to: 'c.py', diff: '' },
+    { path: 'empty', kind: 'add', diff: '' },
+  ];
+  const draw = (input: Record<string, unknown>) => chatDrawing(q({ tool: 'Patch', title: 'Codex wants to change files', input }), 'Codex');
+  const lines = (d: ReturnType<typeof draw>) => d.blocks.map((b) => [b.label, textOf(b.text)]);
+  it('each file with what is done to it and its lines, as they are', () => {
+    const d = draw({ changes });
+    expect(lines(d)).toEqual([
+      ['Changed file', 'a.py'], [null, '@@ -1,2 +1,2 @@\n keep\n-old\n+new\\u{202E}'],
+      ['New file', 'new\\nfile'], [null, '+ -one\n+ two'],
+      ['Deleted file', 'gone.txt'], [null, '- bye'],
+      ['Changed file', 'b.py'], ['Moved to', 'c.py'], ['No line is changed.', ''],
+      ['New file', 'empty'], ['An empty file.', ''],
+    ]);
+    expect(d.blocks[1].text.some((p) => p.mark)).toBe(true);
+    expect(d.whole).toBe(true);
+  });
+  it('what else it asks for stands under the files', () => {
+    const d = draw({ changes: [changes[2]], 'also asks for, until this session ends': { 'may write in': ['/w'] } });
+    expect(d.blocks.map((b) => textOf(b.name ?? []))).toEqual(['', '', 'also asks for, until this session ends']);
+  });
+  it.each<[string, unknown]>([
+    ['no list', 'a.py'], ['an empty list', []], ['a kind that is not known', [{ path: 'a', kind: 'chmod', diff: '' }]],
+    ['a key more', [{ path: 'a', kind: 'add', diff: 'x', mode: '777' }]], ['no diff', [{ path: 'a', kind: 'add' }]],
+    ['a place that is no text', [{ path: 'a', kind: 'update', diff: '', moved_to: 5 }]], ['one that is none', [changes[0], null]],
+  ])('%s: every field by its name, as before', (_what, odd) => {
+    expect(draw({ changes: odd }).blocks.map((b) => textOf(b.name ?? []))).toEqual(['changes']);
+  });
+  it('more than a card draws: no yes, and it says so', () => {
+    const one = q({ tool: 'Patch', input: { changes: [{ path: 'a', kind: 'add', diff: 'a\r\n'.repeat(MAX_PIECES) }] } });
+    const drawing = chatDrawing(one, 'Codex');
+    expect(drawing.whole).toBe(false);
+    expect(chatCardOf(one, { unlocked: true, given: undefined, readAt: 1, agentName: 'Codex', drawing })).toMatchObject({ allow: false, deny: true });
+    expect(textOf(drawing.blocks[1].text)).toContain('The rest is not shown');
+  });
+  it('only a Patch is read so', () => {
+    expect(chatDrawing(q({ tool: 'mcp__x__y', input: { changes } }), 'Codex').blocks.map((b) => textOf(b.name ?? []))).toContain('changes');
+  });
+});

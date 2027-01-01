@@ -1,6 +1,6 @@
 import type { ChatQuestion } from './agentChatApi';
 import { askOf, cardOf, fieldsAsk, optionsAsk, planAsk, type Ask, type CardView, type Given } from './ask';
-import { drawingOf, type Drawing } from './drawing';
+import { drawingOf, type Drawing, type FileChange } from './drawing';
 import { visible } from './visible';
 
 /** A question of a chat's as its card shows it. The rules are those of ask.ts; here is what a chat's question is. In
@@ -26,6 +26,19 @@ export function chatAskOf(q: ChatQuestion): Ask {
   return ask && known && distinct(ask) ? ask : fieldsAsk(input, false);
 }
 
+/** As the server's `codex_items.py` makes one: change them together. */
+function isChange(v: unknown): v is FileChange {
+  return isObject(v) && Object.keys(v).every((k) => ['path', 'kind', 'diff', 'moved_to'].includes(k))
+    && typeof v.path === 'string' && typeof v.diff === 'string' && ['add', 'delete', 'update'].includes(v.kind as string)
+    && (v.moved_to === undefined || typeof v.moved_to === 'string');
+}
+
+/** The changes of a Patch; null where not all of them are known in full, which are then shown field by field. */
+function patchOf({ tool, input }: ChatQuestion): FileChange[] | null {
+  const changes = tool === 'Patch' && isObject(input) ? input.changes : null;
+  return Array.isArray(changes) && changes.length > 0 && changes.every(isChange) ? changes : null;
+}
+
 export function chatDrawing(q: ChatQuestion, agentName: string): Drawing {
   const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
   let ask = chatAskOf(q);
@@ -33,7 +46,7 @@ export function chatDrawing(q: ChatQuestion, agentName: string): Drawing {
   const prompts = (f: { name: string }) => Number(f.name === 'allowedPrompts');
   const asksMore = ask.kind === 'plan' && ask.more.some(prompts);
   if (ask.kind === 'plan') ask = { ...ask, more: [...ask.more].sort((a, b) => prompts(a) - prompts(b)) };
-  const drawing = drawingOf(q.tool, inputOf(q), { ask, who: agentName, title: text(q.title), folder: text(q.folder), why: text(q.why) });
+  const drawing = drawingOf(q.tool, inputOf(q), { ask, who: agentName, title: text(q.title), folder: text(q.folder), why: text(q.why), changes: ask.kind === 'fields' ? patchOf(q) : null });
   if (asksMore) drawing.blocks.push({ label: 'Approving the plan does not allow these.', name: null, text: [] });
   return drawing;
 }

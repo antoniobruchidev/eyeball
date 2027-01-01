@@ -531,6 +531,14 @@ describe('a 404 that the server did not write', () => {
   });
 });
 
+it('a long change of files has to be seen to its end', () => {
+  show(question({ tool: 'Patch', input: { changes: [{ path: 'a.py', kind: 'update', diff: '-old\n+new\n' }] } }), 900);
+  expect(said()).toContain('-old\n+new');
+  expect(button('Allow once').props.disabled).toBe(true);
+  scrolled(700);
+  expect(button('Allow once').props.disabled).toBe(false);
+});
+
 describe('ClosedQuestion', () => {
   it('one line with what was asked and what was answered', () => {
     const q = question({ title: 'Claude wants to run\na command\u202e', state: 'answered', answer: { answer: 'deny', reason: 'not now', answers: null } });

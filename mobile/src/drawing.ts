@@ -12,6 +12,10 @@ export interface DrawnChoice { header: Part[]; question: Part[]; more: Block[]; 
 /** `whole` false: something is left out, which is said where it stood. */
 /** `title`, `folder` and `why`: only a chat's question has them. */
 export interface Drawing { ask: Ask; whole: boolean; title: Part[] | null; folder: Part[] | null; why: Part[] | null; blocks: Block[]; choices: DrawnChoice[] }
+/** What Codex does to one file. `diff` is the text of a file that is new or deleted, and a unified diff of any other. */
+export interface FileChange { path: string; kind: 'add' | 'delete' | 'update'; moved_to?: string; diff: string }
+const DONE_TO = { add: 'New file', delete: 'Deleted file', update: 'Changed file' };
+const SIGN = { add: '+ ', delete: '- ', update: '' };
 export interface DrawnRules { rules: Part[][]; saved: Part[]; whole: boolean }
 
 /** The most pieces of one card, marked and not. Each more would only slow the phone down. An
@@ -40,16 +44,17 @@ function pen() {
   return of;
 }
 
-/** `who`: the agent. `ask`: where it is not for `askOf` to say, as in a chat. */
-export function drawingOf(tool: string, input: Record<string, unknown>, { ask = askOf(tool, input), who = 'Claude', title, folder, why }: {
-  ask?: Ask; who?: string; title?: string; folder?: string; why?: string | null;
+/** `who`: the agent. `ask`: where it is not for `askOf` to say, as in a chat. `changes`: those of a chat's `Patch`, which
+ * are drawn as files and lines in place of their field. */
+export function drawingOf(tool: string, input: Record<string, unknown>, { ask = askOf(tool, input), who = 'Claude', title, folder, why, changes }: {
+  ask?: Ask; who?: string; title?: string; folder?: string; why?: string | null; changes?: FileChange[] | null;
 } = {}): Drawing {
   const page = pen();
   const draw = page.draw;
   // First, so that they are there whatever else is too much. A title and a folder stand on one line.
-  const line = (text: string | undefined) => (text ? draw(text.replace(/\n/g, '\\n').replace(/\t/g, '\\t')) : null);
-  const heading = line(title);
-  const runsIn = line(folder);
+  const line = (text: string) => text.replace(/\n/g, '\\n').replace(/\t/g, '\\t');
+  const heading = title ? draw(line(title)) : null;
+  const runsIn = folder ? draw(line(folder)) : null;
   const reason = why ? draw(why) : null;
   const said = (label: string | null, text: string): Block => ({ label, name: null, text: draw(text) });
   const fields = (list: Field[]): Block[] => list.map((f) => ({ label: null, name: draw(f.name), text: draw(f.text) }));
@@ -78,7 +83,14 @@ export function drawingOf(tool: string, input: Record<string, unknown>, { ask = 
     case 'fields':
       if (ask.fields.length === 0) blocks.push(said('It says nothing more about it.', ''));
   }
-  blocks.push(...fields(ask.kind === 'fields' ? ask.fields : ask.more));
+  for (const c of changes ?? []) {
+    blocks.push(said(DONE_TO[c.kind], line(c.path)));
+    if (c.moved_to !== undefined) blocks.push(said('Moved to', line(c.moved_to)));
+    if (c.diff === '') blocks.push(said(c.kind === 'update' ? 'No line is changed.' : 'An empty file.', ''));
+    else blocks.push(said(null, c.diff.replace(/\n$/, '').split('\n').map((l) => SIGN[c.kind] + l).join('\n')));
+  }
+  const rest = ask.kind === 'fields' ? ask.fields : ask.more;
+  blocks.push(...fields(changes ? rest.filter((f) => f.name !== 'changes') : rest));
   return { ask, whole: page.whole, title: heading, folder: runsIn, why: reason, blocks, choices };
 }
 
