@@ -27,6 +27,14 @@ function failed(e: unknown, words: Record<string, string>): Given {
   return { kind: 'refused', at, reason, text: (reason && words[reason]) || `Not answered: ${describeError(e)}` };
 }
 
+/** A refusal that is old news is said no more. One that says that the question is over stays. */
+export function forgetRefusal(repo: string, question: string): void {
+  const given = givenTo(repo, question);
+  if (given?.kind !== 'refused' || given.reason === 'already_answered') return;
+  answers.delete(idOf(repo, question));
+  for (const f of [...listeners]) f();
+}
+
 /** Gives one answer to one question, and never by itself a second time. Null if one is on its way or was taken.
  * `words`: what is said of a refusal, by its reason. */
 export async function give(repo: string, question: string, send: () => Promise<void>, words: Record<string, string> = WORDS): Promise<Given | null> {

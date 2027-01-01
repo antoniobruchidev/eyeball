@@ -25,7 +25,7 @@ export interface Answers<B> { yes: string; no: string; yesBody: B | null; noBody
 
 /** The card of one question, whoever asks it: what is shown and allowed is decided by `view` (`cardOf`), and a tap
  * counts only for what has stood still. `moved` changes whenever what holds the card moves it. */
-export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = false, unknown = false, changed = [], moved, answers, send, field, always = null, onUnlock, onTerminal, onPutAway }: {
+export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = false, unknown = false, changed = [], moved, answers, send, field, always = null, onUnlock, onTerminal, onPutAway, onPlaced }: {
   /** The repo's key. */
   repo: string;
   /** The question's. */
@@ -51,6 +51,8 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
   onUnlock: () => void;
   onTerminal?: () => void;
   onPutAway?: () => void;
+  /** The card has another place, or another width. */
+  onPlaced?: () => void;
 }) {
   const colors = useColors();
   const [picked, setPicked] = useDraft<Picked[]>(repo, `answer ${id}`, NONE);
@@ -58,6 +60,8 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
   /** For which question, at which place, the rules are open. */
   const [opened, setOpened] = useState('');
   const rulesOpen = opened === `${id} ${moved}`;
+  // Also on the way to another question or place and back.
+  useLayoutEffect(() => { setOpened(''); }, [id, moved]);
   useLayoutEffect(() => { if (view.kind !== 'open') setOpened(''); }, [view.kind]);
 
   const loading = view.kind === 'loading';
@@ -99,12 +103,14 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
         const now = { at: `${x} ${y} ${width}`, size: `${x} ${y} ${width} ${height}` };
         if (place.current.size !== '' && place.current.size !== now.size) moves();
         // It grows with its own rules, which does not close them.
-        if (place.current.at !== '' && place.current.at !== now.at) setOpened('');
+        if (place.current.at !== '' && place.current.at !== now.at) {
+          setOpened('');
+          onPlaced?.();
+        }
         place.current = now;
       }}>
       <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.title, { color: colors.text }]}>{title}</Text>
       {name !== null && <Framed name="tool" text={name} lines={1} />}
-      {view.kind === 'open' && <Above drawing={view.drawing} />}
       {view.kind === 'open' && <What key={id} drawing={view.drawing} part={cut} onMove={moves} seen={seen === id} onSeen={(yes) => setSeen(yes ? id : '')} picked={picked} onPick={setPicked} off={!view.allow} />}
       {loading && <Text style={[styles.text, { color: colors.muted }]}>Asking the computer what it is…</Text>}
       {loading && slow && onTerminal && <Button title="Open the terminal" onPress={onTerminal} />}
@@ -210,21 +216,35 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
   );
 }
 
-/** Where a command runs, if not in the chat's folder, and why it is asked. */
-function Above({ drawing: { folder, why } }: { drawing: Drawing }) {
+/** What the server says is asked, where a command runs if not in the chat's folder, and why it is asked. */
+function Above({ drawing: { title, folder, why } }: { drawing: Drawing }) {
   const colors = useColors();
   return (
     <>
+      {title && <Outside name="asked" parts={title} />}
       {folder && (
-        <Text testID="folder" selectable style={[styles.text, { color: colors.text }]}>Runs in <Said parts={folder} style={styles.mono} color={colors.text} /></Text>
+        <View style={styles.piece}>
+          <Text style={[styles.label, { color: colors.muted }]}>Runs in</Text>
+          <Outside name="folder" parts={folder} />
+        </View>
       )}
       {why && (
         <View style={styles.piece}>
           <Text style={[styles.label, { color: colors.muted }]}>Why this is asked:</Text>
-          <View style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}><Said parts={why} style={styles.text} color={colors.text} /></View>
+          <Outside name="why" parts={why} />
         </View>
       )}
     </>
+  );
+}
+
+/** Words from outside in a frame of their own, marked where something hides. */
+function Outside({ name, parts }: { name: string; parts: Part[] }) {
+  const colors = useColors();
+  return (
+    <View style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}>
+      <Text testID={name} selectable style={[styles.text, { color: colors.text }]}><Said parts={parts} style={styles.text} color={colors.text} /></Text>
+    </View>
   );
 }
 
@@ -235,7 +255,8 @@ function Rules({ rules: { rules, saved, whole }, children }: { rules: DrawnRules
     <View style={styles.choice}>
       <Text style={[styles.text, { color: colors.text }]}>Allows this, and from now on without a question:</Text>
       {rules.map((r, i) => <View key={i} style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}><Raw parts={r} /></View>)}
-      <Text style={[styles.text, { color: colors.muted }]}>Saved <Said parts={saved} style={styles.text} color={colors.muted} />.</Text>
+      <Text style={[styles.label, { color: colors.muted }]}>Saved</Text>
+      <Outside name="saved" parts={saved} />
       {whole ? children : <Text style={[styles.text, { color: colors.text }]}>Too long to show all of it here. Set it on the computer.</Text>}
     </View>
   );
@@ -253,9 +274,10 @@ export function Framed({ name, text, lines }: { name: string; text: string; line
 
 /** All of what is asked, only ever from its drawing, which knows whether it is all. Everything of Claude's stands in a
  * frame of its own, apart from the words of the app. `onMove`: the box lies differently. */
-function What({ drawing: { ask, blocks, choices }, part, onMove, seen, onSeen, picked, onPick, off }: {
+function What({ drawing, part, onMove, seen, onSeen, picked, onPick, off }: {
   drawing: Drawing; part: boolean; onMove: () => void; seen: boolean; onSeen: (yes: boolean) => void; picked: Picked[]; onPick: (p: Picked[]) => void; off: boolean;
 }) {
+  const { ask, blocks, choices } = drawing;
   const colors = useColors();
   const { height } = useWindowDimensions();
   const box = useRef<ScrollView>(null);
@@ -304,6 +326,7 @@ function What({ drawing: { ask, blocks, choices }, part, onMove, seen, onSeen, p
   if (ask.kind === 'options') {
     return (
       <>
+        <Above drawing={drawing} />
         {ask.questions.map((c, n) => <OneChoice key={n} choice={c} drawn={choices[n]} off={off} picked={picked[n] ?? NOTHING} onPick={(p) => onPick(ask.questions.map((_, i) => (i === n ? p : picked[i] ?? NOTHING)))} />)}
         {blocks.length > 0 && <View style={[styles.box, styles.inside, { backgroundColor: colors.page, borderColor: colors.border }]}><Blocks blocks={blocks} /></View>}
       </>
@@ -316,6 +339,7 @@ function What({ drawing: { ask, blocks, choices }, part, onMove, seen, onSeen, p
       {ask.kind === 'plan' && formatted ? (
         <>
           <ScrollView key="formatted" nestedScrollEnabled persistentScrollbar style={looks} contentContainerStyle={styles.inside}>
+            <Above drawing={drawing} />
             <Markdown text={visible(ask.plan)} document />
           </ScrollView>
           <Text style={[styles.text, { color: colors.muted }]}>
@@ -327,6 +351,7 @@ function What({ drawing: { ask, blocks, choices }, part, onMove, seen, onSeen, p
           onLayout={({ nativeEvent: { layout } }) => report({ view: layout.height, width: layout.width })}
           onContentSizeChange={(_w, h) => report({ content: h })}
           onScroll={({ nativeEvent: e }) => scrolled({ offset: e.contentOffset.y, view: e.layoutMeasurement.height, content: e.contentSize.height })}>
+          <Above drawing={drawing} />
           <Blocks blocks={blocks} />
         </ScrollView>
       )}

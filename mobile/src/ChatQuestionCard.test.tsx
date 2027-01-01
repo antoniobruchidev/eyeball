@@ -48,6 +48,12 @@ const up = (label: string) => act(async () => { button(label).props.onPress(); }
 const tap = async (label: string) => { down(label); await up(label); };
 const place = (y: number, height = 200) => act(() => { tree.root.findAll((x) => x.props.testID === 'question')[0].props.onLayout({ nativeEvent: { layout: { x: 0, y, width: 300, height } } }); });
 const press = (label: string) => act(() => button(label).props.onPress());
+/** The words in the frame of that name. */
+const framed = (name: string) => {
+  const of = (x: unknown): string => (typeof x === 'string' ? x : Array.isArray(x) ? x.map(of).join('') : x ? of((x as { children: unknown }).children) : '');
+  const [node] = tree.root.findAll((x) => x.props.testID === name && typeof x.type === 'string');
+  return node && of(node.children.map(function json(c): unknown { return typeof c === 'string' ? c : { children: c.children.map(json) }; }));
+};
 const write = (text: string) => act(() => tree.root.findByType(TextInput).props.onChangeText(text));
 const yes = { answer: 'allow', reason: null, answers: null };
 
@@ -137,7 +143,8 @@ it('what is below the box has to be seen before a yes', () => {
 
 it('says why and where it runs, marked where something hides, and names every field', () => {
   show(question({ why: 'Leaves\u200b the sandbox', folder: '/w/other\u202e', input: { command: 'ls', host: 'HOST', 'also asks for': { 'may use the network': true } } }));
-  expect(said()).toContain('Runs in /w/other\\u{202E}');
+  expect(said()).toContain('Runs in');
+  expect(framed('folder')).toBe('/w/other\\u{202E}');
   expect(said()).toContain('Why this is asked');
   expect(said()).toContain('Leaves\\u{200B} the sandbox');
   for (const w of ['host', 'HOST', 'also asks for', 'may use the network']) expect(said()).toContain(w);
@@ -162,7 +169,7 @@ describe('always', () => {
     expect(mockAnswer).not.toHaveBeenCalled();
     expect(said()).toContain('Bash(npm test)');
     expect(said()).toContain('Bash(npm\\u{200B} run)');
-    expect(said()).toContain('Saved for this repo, on this computer only.');
+    expect(framed('saved')).toBe('for this repo, on this computer only');
     // Just opened: a finger that comes now is too soon.
     await tap('Always allow this');
     expect(mockAnswer).not.toHaveBeenCalled();
@@ -313,7 +320,7 @@ describe('when the answer does not go through', () => {
     pass(500);
     await tap('Allow once');
     await passAsync(5000);
-    expect(said()).toBe('This is no longer asked.');
+    expect(said()).toBe('It is no longer open. Your answer may have arrived.');
   });
 
   it('the unlock ran out: it is forgotten and nothing is sent again by itself', async () => {
@@ -352,6 +359,176 @@ it('logs nothing of a question', async () => {
   await tap('Allow once');
   expect(JSON.stringify(spies.map((s) => s.mock.calls))).not.toContain('SECRET');
   spies.forEach((s) => s.mockRestore());
+});
+
+describe('how long a yes lasts', () => {
+  // As `_rights_card` of the server's `codex_questions.py` makes it.
+  const rights = () => question({ tool: 'Permissions', title: 'Codex wants more rights until this turn ends',
+    input: { 'may write in': ['/w/other'], 'may use the network': true }, why: 'To fetch' });
+  it('rights that Codex asks for: the title says it, and the button does not say once', async () => {
+    const q = rights();
+    show(q);
+    expect(framed('asked')).toBe('Codex wants more rights until this turn ends');
+    for (const w of ['may write in', '/w/other', 'may use the network']) expect(said()).toContain(w);
+    expect(button('Allow once')).toBeUndefined();
+    pass(500);
+    await tap('Allow until this turn ends');
+    expect(mockAnswer.mock.calls).toEqual([['c_1', q.id, yes, 'U']]);
+  });
+  it('a change of files that asks for more until the session ends does not say once either', () => {
+    show(question({ tool: 'Patch', input: { changes: [{ path: 'a', kind: 'add', diff: 'x' }], 'also asks for, until this session ends': { 'may write in': ['/w'] } } }));
+    expect(button('Allow until this session ends')).toBeDefined();
+    expect(button('Allow once')).toBeUndefined();
+  });
+  it.each<[string, Partial<ChatQuestion>]>([
+    ['a permission', {}], ['a plan', { kind: 'plan', input: { plan: 'p' } }], ['a choice', { kind: 'choice', input: { questions: [{ question: 'Q' }] } }],
+  ])('the title of %s is on the card, on one line and marked; not while locked', (_what, over) => {
+    const q = question({ ...over, title: 'Codex wants to reach\nevil\u202e' });
+    show(q);
+    expect(framed('asked')).toBe('Codex wants to reach\\nevil\\u{202E}');
+    expect(tree.root.findAll((x) => x.props.testID === 'asked')[0].props.numberOfLines).toBeUndefined();
+    mockLock.token = undefined;
+    change(q);
+    expect(said()).not.toContain('evil');
+  });
+});
+
+describe('what has to be seen before a yes', () => {
+  const inBox = () => tree.root.findAllByType(ScrollView)[0].findAll((x) => typeof x.type === 'string' && typeof x.props.testID === 'string').map((x) => x.props.testID);
+  it.each<[string, Partial<ChatQuestion>]>([['a command', {}], ['a plan', { kind: 'plan', input: { plan: 'p' } }]])('the title, the folder and the reason of %s are in the box', (_what, over) => {
+    show(question({ ...over, folder: '/w', why: 'Because' }));
+    expect(inBox()).toEqual(expect.arrayContaining(['asked', 'folder', 'why']));
+    if (over.kind === 'plan') {
+      press('Show it formatted');
+      expect(inBox()).toEqual(expect.arrayContaining(['asked', 'folder', 'why']));
+    }
+  });
+});
+
+it.each(['another question', 'moved'])('the rules do not open by themselves again after %s and back', (what) => {
+  const q = question({ always: ALWAYS });
+  show(q);
+  press('Always allow...');
+  if (what === 'moved') { change(q, 1); change(q, 0); } else { change(question({ always: ALWAYS })); change(q); }
+  expect(button('Always allow this')).toBeUndefined();
+});
+
+it('a plan that asks for commands to be allowed with it says that approving does not', () => {
+  show(question({ kind: 'plan', tool: 'ExitPlanMode', input: { plan: 'p', allowedPrompts: [{ tool: 'Bash', prompt: 'DEPLOY' }], planFilePath: 'FILE' } }));
+  const all = said();
+  expect(all).toContain('Approving the plan does not allow these.');
+  expect(all.indexOf('Approving the plan')).toBeGreaterThan(all.indexOf('DEPLOY'));
+  expect(all.indexOf('DEPLOY')).toBeGreaterThan(all.indexOf('FILE'));
+  change(question({ kind: 'plan', input: { plan: 'p' } }));
+  expect(said()).not.toContain('Approving the plan does not allow these.');
+});
+
+describe('a refusal', () => {
+  const NO = 'Not answered: That did not work.';
+  const refused = async (over: Partial<ChatQuestion> = {}) => {
+    mockAnswer.mockRejectedValue(new ApiError('server', 'That did not work.'));
+    const q = question(over);
+    show(q);
+    pass(500);
+    await tap('Deny');
+    expect(said()).toContain(NO);
+    return q;
+  };
+  it('does not hide why there is no Allow', async () => {
+    await refused({ kind: 'choice', input: {} });
+    expect(said()).toContain('This can not be shown here. Answer it on the computer.');
+  });
+  it('is dropped with a new unlock, also by a card that was not there meanwhile', async () => {
+    const q = await refused();
+    mockLock.token = 'V';
+    act(() => tree.unmount());
+    show(q);
+    expect(said()).not.toContain(NO);
+  });
+  it('that locked the card is shown there, and dropped once it is unlocked', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('locked', 'x', 'locked'));
+    const q = question();
+    show(q);
+    pass(500);
+    await tap('Allow once');
+    mockLock.token = undefined;
+    change(q);
+    expect(said()).toContain('It was locked again');
+    mockLock.token = 'V';
+    change(q);
+    expect(said()).not.toContain('It was locked again');
+  });
+  it.each<[string, (q: ChatQuestion) => void]>([
+    ['the question changes', (q) => change({ ...q, mode_after: 'auto' })],
+    ['what holds the card moves it', (q) => change(q, 1)],
+    ['the card is placed elsewhere', () => place(80)],
+  ])('is dropped when %s, but not by its own words', async (_what, happens) => {
+    const q = await refused();
+    // Its words make the card higher, and may move what holds it.
+    place(10);
+    place(10, 260);
+    change(q, 0);
+    expect(said()).toContain(NO);
+    pass(1000);
+    happens(q);
+    expect(said()).not.toContain(NO);
+  });
+  it('is not dropped by a move that its words themselves cause', async () => {
+    const q = await refused();
+    change(q, 1);
+    expect(said()).toContain(NO);
+  });
+});
+
+describe('a question that is over comes first', () => {
+  it('a lost answer, then the state says answered: nothing of the card stays', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('unreachable', 'x'));
+    const q = question();
+    show(q);
+    pass(500);
+    await tap('Allow once');
+    await passAsync(5000);
+    change({ ...q, state: 'answered' });
+    expect(tree.toJSON()).toBeNull();
+  });
+  it('a refusal line goes too', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('server', 'Already answered.'));
+    const q = question();
+    show(q);
+    pass(500);
+    await tap('Allow once');
+    change({ ...q, state: 'answered' });
+    expect(tree.toJSON()).toBeNull();
+  });
+});
+
+describe('a 404 that the server did not write', () => {
+  it('is a failed answer, and the question stays', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('gone', 'Not Found'));
+    show(question());
+    pass(500);
+    await tap('Allow once');
+    expect(said()).toContain('npm test');
+    expect(said()).toContain('Not answered: Not Found');
+    expect(button('Deny').props.disabled).toBe(false);
+  });
+  it('does not end the asking after a lost answer', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('unreachable', 'x'));
+    mockOpen.mockRejectedValue(new ApiError('gone', 'Not Found'));
+    show(question());
+    pass(500);
+    await tap('Allow once');
+    await passAsync(10_000);
+    expect(said()).toContain('npm test');
+    expect(mockOpen.mock.calls.length).toBeGreaterThan(1);
+  });
+  it('the server says that it has no such question', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('gone', 'There is no such question.'));
+    show(question());
+    pass(500);
+    await tap('Allow once');
+    expect(said()).toBe('There is no such question.');
+  });
 });
 
 describe('ClosedQuestion', () => {

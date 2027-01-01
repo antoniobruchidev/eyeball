@@ -17,7 +17,7 @@ const distinct = (ask: Ask | null) => ask?.kind !== 'options'
 /** By its kind, whatever the tool is called. */
 export function chatAskOf(q: ChatQuestion): Ask {
   const input = inputOf(q);
-  const known = isObject(q.input) && (q.folder === undefined || typeof q.folder === 'string') && (q.why === null || typeof q.why === 'string');
+  const known = isObject(q.input) && (q.folder === undefined || typeof q.folder === 'string') && (q.why === null || typeof q.why === 'string') && typeof q.title === 'string';
   let ask: Ask | null = null;
   if (q.kind === 'choice') ask = optionsAsk(input, true);
   else if (q.kind === 'plan') ask = planAsk(input);
@@ -28,7 +28,21 @@ export function chatAskOf(q: ChatQuestion): Ask {
 
 export function chatDrawing(q: ChatQuestion, agentName: string): Drawing {
   const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
-  return drawingOf(q.tool, inputOf(q), { ask: chatAskOf(q), who: agentName, folder: text(q.folder), why: text(q.why) });
+  let ask = chatAskOf(q);
+  // The server drops them on approval. Last, so that the words about them stand under them.
+  const prompts = (f: { name: string }) => Number(f.name === 'allowedPrompts');
+  const asksMore = ask.kind === 'plan' && ask.more.some(prompts);
+  if (ask.kind === 'plan') ask = { ...ask, more: [...ask.more].sort((a, b) => prompts(a) - prompts(b)) };
+  const drawing = drawingOf(q.tool, inputOf(q), { ask, who: agentName, title: text(q.title), folder: text(q.folder), why: text(q.why) });
+  if (asksMore) drawing.blocks.push({ label: 'Approving the plan does not allow these.', name: null, text: [] });
+  return drawing;
+}
+
+/** What a yes to a permission is called: it says so where it lasts longer than this once. */
+export function allowWords(q: ChatQuestion): string {
+  // As the server's `codex_questions.py` makes these: change them together.
+  if (q.tool === 'Permissions') return 'Allow until this turn ends';
+  return isObject(q.input) && 'also asks for, until this session ends' in q.input ? 'Allow until this session ends' : 'Allow once';
 }
 
 /** As `cardOf`. Only an open question has a card, and it is answered on the phone or on the computer. */
@@ -36,14 +50,16 @@ export function chatCardOf(q: ChatQuestion, { unlocked, given, readAt, drawing, 
   unlocked: boolean; given: Given | undefined; readAt: number; drawing: Drawing; agentName: string;
 }): CardView {
   if (q.state !== 'open') return { kind: 'gone' };
-  return cardOf({ input: inputOf(q), cut: false, answerable: true }, {
-    unlocked, given, readAt, drawing,
-    words: {
-      tooMuch: 'Too much to show here, so a part is left out. Deny it, or allow it on the computer.',
-      cannot: 'This can not be shown here. Answer it on the computer.',
-      still: `Your answer may not have arrived: ${agentName} still asks.`,
-    },
-  });
+  const words = {
+    tooMuch: 'Too much to show here, so a part is left out. Deny it, or allow it on the computer.',
+    cannot: 'This can not be shown here. Answer it on the computer.',
+    still: `Your answer may not have arrived: ${agentName} still asks.`,
+  };
+  const card = cardOf({ input: inputOf(q), cut: false, answerable: true }, { unlocked, given, readAt, drawing, words });
+  if (card.kind !== 'open') return card;
+  // Why there is no yes is said also beside what became of an answer.
+  const why = !drawing.whole ? words.tooMuch : !drawing.ask.allow ? words.cannot : null;
+  return !why || card.note === why ? card : { ...card, note: card.note ? `${card.note} ${why}` : why };
 }
 
 /** The names of the modes, as the server's `agentchat/claude.py` and `codex.py` have them: change them together. */

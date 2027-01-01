@@ -10,8 +10,8 @@ export interface Block { label: string | null; name: Part[] | null; text: Part[]
 export interface DrawnOption { label: Part[]; description: Part[]; preview: Part[]; more: Block[] }
 export interface DrawnChoice { header: Part[]; question: Part[]; more: Block[]; options: DrawnOption[] }
 /** `whole` false: something is left out, which is said where it stood. */
-/** `folder` and `why`: only a chat's question has them. */
-export interface Drawing { ask: Ask; whole: boolean; folder: Part[] | null; why: Part[] | null; blocks: Block[]; choices: DrawnChoice[] }
+/** `title`, `folder` and `why`: only a chat's question has them. */
+export interface Drawing { ask: Ask; whole: boolean; title: Part[] | null; folder: Part[] | null; why: Part[] | null; blocks: Block[]; choices: DrawnChoice[] }
 export interface DrawnRules { rules: Part[][]; saved: Part[]; whole: boolean }
 
 /** The most pieces of one card, marked and not. Each more would only slow the phone down. An
@@ -41,13 +41,15 @@ function pen() {
 }
 
 /** `who`: the agent. `ask`: where it is not for `askOf` to say, as in a chat. */
-export function drawingOf(tool: string, input: Record<string, unknown>, { ask = askOf(tool, input), who = 'Claude', folder, why }: {
-  ask?: Ask; who?: string; folder?: string; why?: string | null;
+export function drawingOf(tool: string, input: Record<string, unknown>, { ask = askOf(tool, input), who = 'Claude', title, folder, why }: {
+  ask?: Ask; who?: string; title?: string; folder?: string; why?: string | null;
 } = {}): Drawing {
   const page = pen();
   const draw = page.draw;
-  // First, so that they are there whatever else is too much. A folder stands on one line.
-  const runsIn = folder ? draw(folder.replace(/\n/g, '\\n').replace(/\t/g, '\\t')) : null;
+  // First, so that they are there whatever else is too much. A title and a folder stand on one line.
+  const line = (text: string | undefined) => (text ? draw(text.replace(/\n/g, '\\n').replace(/\t/g, '\\t')) : null);
+  const heading = line(title);
+  const runsIn = line(folder);
   const reason = why ? draw(why) : null;
   const said = (label: string | null, text: string): Block => ({ label, name: null, text: draw(text) });
   const fields = (list: Field[]): Block[] => list.map((f) => ({ label: null, name: draw(f.name), text: draw(f.text) }));
@@ -77,7 +79,7 @@ export function drawingOf(tool: string, input: Record<string, unknown>, { ask = 
       if (ask.fields.length === 0) blocks.push(said('It says nothing more about it.', ''));
   }
   blocks.push(...fields(ask.kind === 'fields' ? ask.fields : ask.more));
-  return { ask, whole: page.whole, folder: runsIn, why: reason, blocks, choices };
+  return { ask, whole: page.whole, title: heading, folder: runsIn, why: reason, blocks, choices };
 }
 
 /** What "always" would set. Null if it is not clearly that, so that there is no such button. */
