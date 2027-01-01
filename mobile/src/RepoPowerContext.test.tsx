@@ -29,6 +29,8 @@ jest.mock('./managerApi', () => ({
   restartRepo: (...a: unknown[]) => mockManager.restartRepo(...a), stopRepo: (...a: unknown[]) => mockManager.stopRepo(...a), startRepo: (...a: unknown[]) => mockManager.startRepo(...a),
 }));
 const mockSessions = jest.fn();
+const mockChats = jest.fn();
+jest.mock('./agentChatApi', () => ({ ...jest.requireActual('./agentChatApi'), listChats: () => mockChats() }));
 jest.mock('./api', () => ({ ...jest.requireActual('./api'), listTerminalSessions: () => mockSessions(), getConfig: async () => ({ terminal: true }) }));
 
 const conn = { host: 'h', port: 1, token: 't', secure: true };
@@ -58,6 +60,7 @@ beforeEach(async () => {
   Page = RepoHome;
   mockAsk.mockReset().mockImplementation(async (_q, still) => still());
   mockSessions.mockResolvedValue([{ id: 's', exited: false }, { id: 'old', exited: true }]);
+  mockChats.mockReset().mockResolvedValue([]);
   list('running');
   await act(async () => { tree = create(app()); });
 });
@@ -113,9 +116,30 @@ it('asks also when no terminal is open', async () => {
   mockSessions.mockResolvedValue([]);
   mockAsk.mockResolvedValue(false);
   await press('Stop my-app');
-  expect(mockAsk.mock.calls[0][0].body).toMatch(/^No terminal is open/);
+  expect(mockAsk.mock.calls[0][0].body).toMatch(/^No terminal or chat is open/);
   expect(mockManager.stopRepo).not.toHaveBeenCalled();
   expect(power()).toEqual(['Restart', 'Stop']);
+});
+
+it('counts the chats that run, and stops without a second question', async () => {
+  mockChats.mockResolvedValue([{ id: 'c_1', status: 'working' }, { id: 'c_2', status: 'ended' }]);
+  mockSessions.mockResolvedValue([{ id: 's', exited: false }, { id: 't', exited: false }]);
+  mockManager.stopRepo.mockResolvedValue({ done: true });
+  await press('Stop my-app');
+  expect(mockAsk.mock.calls[0][0].body).toBe('1 chat and 2 open terminals end, and Claude if it runs in a terminal.');
+  expect(mockAsk).toHaveBeenCalledTimes(1);
+  expect(mockManager.stopRepo.mock.calls.map((c) => c[2])).toEqual([true]);
+});
+
+it('a chat alone is said, and chats that can not be read are not taken for none', async () => {
+  mockSessions.mockResolvedValue([]);
+  mockAsk.mockResolvedValue(false);
+  mockChats.mockResolvedValue([{ id: 'c_1', status: 'idle' }]);
+  await press('Stop my-app');
+  expect(mockAsk.mock.calls[0][0].body).toBe('Its running chat ends.');
+  mockChats.mockRejectedValue(new ApiError('unreachable', 'x'));
+  await press('Stop my-app');
+  expect(mockAsk.mock.calls[1][0].body).toMatch(/^It is not known/);
 });
 
 it('the question does not come up over another page', async () => {

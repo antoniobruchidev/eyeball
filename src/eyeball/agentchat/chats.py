@@ -521,10 +521,12 @@ class Chat:
         """The oldest first."""
         return [self._items[id]["question"] for id in self._open]
 
-    def finished_reply(self, item_id: str) -> str:
-        """The text of that reply."""
+    def finished_reply(self, item_id: str) -> str | None:
+        """The text of that reply; None if the list has nothing by that id, as for an older one."""
         item = self._items.get(item_id)
-        if item is None or item["t"] != "reply" or not item["done"]:
+        if item is None:
+            return None
+        if item["t"] != "reply" or not item["done"]:
             raise NotFound("There is no such reply.")
         return item["text"]
 

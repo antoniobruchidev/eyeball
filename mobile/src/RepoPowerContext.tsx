@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
+import { listChats } from './agentChatApi';
+import { runningChats } from './agentChats';
 import { getConfig, listTerminalSessions, terminalFlagsOf } from './api';
 import { askPerson } from './askPerson';
 import type { ComputerView, RepoRow } from './computers';
 import { restartRepo, startRepo, stopRepo } from './managerApi';
-import { endsText, failureText, leftText, runPower, type PowerAction } from './repoPower';
+import { endsText, failureText, leftText, runPower, type Open, type PowerAction } from './repoPower';
 import { runGated } from './services';
 import { useServers } from './ServersContext';
 import { useTerminalLock } from './TerminalLockContext';
@@ -31,13 +33,14 @@ const SOON_MS = 10_000;
 const Context = createContext<RepoPowerState | null>(null);
 const idOf = (computer: string, slug: string) => `${computer} ${slug}`;
 
-/** How many terminals are open in a repo; null when it can't tell. */
-async function openTerminals(conn: Connection): Promise<number | null> {
+/** What is open in a repo: its terminals and running chats; null when it can't tell. */
+async function openThere(conn: Connection): Promise<Open | null> {
   try {
-    return (await listTerminalSessions(conn)).filter((s) => !s.exited).length;
+    const [sessions, chats] = await Promise.all([listTerminalSessions(conn), listChats(conn)]);
+    return { terminals: sessions.filter((s) => !s.exited).length, chats: runningChats(chats).length };
   } catch {
     // One whose terminal is off lists none.
-    return getConfig(conn).then((c) => (terminalFlagsOf(c).terminal ? null : 0), () => null);
+    return getConfig(conn).then((c) => (terminalFlagsOf(c).terminal ? null : { terminals: 0, chats: 0 }), () => null);
   }
 }
 
@@ -86,9 +89,9 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
     });
     try {
       await runPower(action, {
-        count: async () => (repo ? openTerminals(repo.conn) : null),
-        ask: async (sessions) => await askPerson(
-          endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions), { still: () => here.inFront() && still() && soon() },
+        count: async () => (repo ? openThere(repo.conn) : null),
+        ask: async (open) => await askPerson(
+          endsText(action === 'stop' ? 'stop' : 'restart', row.name, open), { still: () => here.inFront() && still() && soon() },
         ) && still(),
         start: () => gated((u) => startRepo(conn, row.slug, u)),
         stop: (confirm) => gated((u) => stopRepo(conn, row.slug, confirm, u)),

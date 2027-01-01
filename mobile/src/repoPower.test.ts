@@ -1,7 +1,7 @@
 import { ApiError } from './api';
 import type { ComputerView, RepoState } from './computers';
 import type { Stopped } from './managerApi';
-import { endsText, failureText, logEnd, powerFor, removeComputerText, removeRepoText, runPower, type PowerAction } from './repoPower';
+import { endsText, failureText, logEnd, powerFor, removeComputerText, removeRepoText, runPower, type Open, type PowerAction } from './repoPower';
 
 const box = (over: Partial<Pick<ComputerView, 'name' | 'status' | 'terminalLock'>> = {}) => ({ name: 'my-box', status: 'ok' as const, terminalLock: 'required' as const, ...over });
 
@@ -28,12 +28,23 @@ describe('powerFor', () => {
 });
 
 describe('what ends', () => {
+  const t = (terminals: number, chats = 0) => ({ terminals, chats });
   it('names the terminals and Claude in them', () => {
-    expect(endsText('stop', 'my-app', 1)).toEqual({ title: 'Stop my-app?', body: 'Its open terminal ends, and Claude if it runs there.', button: 'Stop' });
-    expect(endsText('restart', 'my-app', 3)).toEqual({ title: 'Restart my-app?', body: 'Its 3 open terminals end, and Claude if it runs there.', button: 'Restart' });
-    expect(endsText('stop', 'my-app', 0).body).toBe('No terminal is open. Testers can’t reach it until you start it again.');
-    expect(endsText('restart', 'my-app', 0).body).toBe('No terminal is open. It is back in a moment.');
-    expect(endsText('stop', 'my-app', null).body).toMatch(/not known.*Any that are open end/);
+    expect(endsText('stop', 'my-app', t(1))).toEqual({ title: 'Stop my-app?', body: 'Its open terminal ends, and Claude if it runs there.', button: 'Stop' });
+    expect(endsText('restart', 'my-app', t(3))).toEqual({ title: 'Restart my-app?', body: 'Its 3 open terminals end, and Claude if it runs there.', button: 'Restart' });
+    expect(endsText('stop', 'my-app', t(0)).body).toBe('No terminal or chat is open. Testers can’t reach it until you start it again.');
+    expect(endsText('restart', 'my-app', t(0)).body).toBe('No terminal or chat is open. It is back in a moment.');
+    expect(endsText('stop', 'my-app', null).body).toMatch(/not known whether terminals or chats.*Any that are open end/);
+  });
+  it('names running chats too', () => {
+    expect(endsText('stop', 'my-app', t(0, 1)).body).toBe('Its running chat ends.');
+    expect(endsText('stop', 'my-app', t(0, 2)).body).toBe('Its 2 running chats end.');
+    expect(endsText('stop', 'my-app', t(2, 1)).body).toBe('1 chat and 2 open terminals end, and Claude if it runs in a terminal.');
+    expect(endsText('restart', 'my-app', t(1, 2)).body).toBe('2 chats and 1 open terminal end, and Claude if it runs in a terminal.');
+  });
+  it('of the count of the manager, which is of both, it names both', () => {
+    expect(endsText('stop', 'my-app', 1).body).toBe('1 terminal or chat is open there and ends, and Claude if it runs in a terminal.');
+    expect(endsText('stop', 'my-app', 3).body).toBe('3 terminals and chats are open there and end, and Claude if it runs in a terminal.');
   });
   it('removing says what goes and what stays', () => {
     const c = removeComputerText('my-box', 3);
@@ -69,8 +80,8 @@ describe('runPower', () => {
     return {
       log,
       deps: {
-        start: async () => { log.push('start'); }, stop: end('stop'), restart: end('restart'), count: async () => count,
-        ask: async (sessions: number | null) => { log.push(`ask ${sessions}`); return answer === 'yes'; },
+        start: async () => { log.push('start'); }, stop: end('stop'), restart: end('restart'), count: async () => (count === null ? null : { terminals: 0, chats: count }),
+        ask: async (open: Open | number | null) => { log.push(`ask ${open !== null && typeof open === 'object' ? open.terminals + open.chats : open}`); return answer === 'yes'; },
       },
     };
   };

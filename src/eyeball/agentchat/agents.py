@@ -32,6 +32,7 @@ class AgentKind:
     make: Callable[[Chat, Ask], Agent]
     sessions: Callable[[Path], Awaitable[list[dict]]]  # a repo's, as the rows of `sessions.list_claude`
     history: Callable[[list[str], str, str | None], Awaitable[Page]]  # see `HistoryReader.read`
+    reply: Callable[[list[str], str, str], Awaitable[str]]  # see `HistoryReader.reply`
     whereabouts: Callable[[], Callable[[str], dict | None]]  # see `sessions.whereabouts`; off the event loop
     trust: Trust
     what_starts: Callable[[Path], dict]  # see `trust.what_starts`; off the event loop
@@ -62,13 +63,15 @@ def claude_kind(*, base_url: str, results_for: Callable[[str], str | None], term
     async def sessions(repo_root: Path) -> list[dict]:
         return await asyncio.to_thread(list_claude, repo_root)
 
+    reader = HistoryReader(stopping, files_key)
     kind = AgentKind(
         id="claude", name="Claude",
         cli=lambda: shutil.which("claude"),
         missing="Claude Code was not found on this computer.",
         make=make,
         sessions=sessions,
-        history=HistoryReader(stopping, files_key).read,
+        history=reader.read,
+        reply=reader.reply,
         whereabouts=lambda: whereabouts(terminals),
         trust=trust,
         what_starts=what_starts,
@@ -104,6 +107,7 @@ def codex_kind(*, base_url: str, results_for: Callable[[str], str | None], termi
         make=make,
         sessions=reader.list,
         history=reader.history,
+        reply=reader.reply,
         whereabouts=find_open,
         trust=trust,
         what_starts=codex_trust.what_starts,

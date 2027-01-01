@@ -95,7 +95,7 @@ export interface ChatPage { items: ChatItem[]; earlier: boolean }
 const at = (id: string, rest = '') => `/api/chats/${encodeURIComponent(id)}${rest}`;
 
 /** The server reads a session for up to 60 s (`agentchat/reading.py`). */
-const EARLIER_TIMEOUT_MS = 65_000;
+const SESSION_TIMEOUT_MS = 65_000;
 
 const unknown = () => new ApiError('server', 'The computer sent an answer that the app does not know');
 
@@ -152,7 +152,7 @@ export function chatSocketUrl(conn: Connection, ticket: string): string {
 
 /** The items before the reply or action `before`. */
 export async function earlierItems(conn: Connection, id: string, before: string, unlock?: string): Promise<ChatPage> {
-  const page = await read<ChatPage | null>(conn, at(id, `/earlier?before=${encodeURIComponent(before)}`), unlock, EARLIER_TIMEOUT_MS);
+  const page = await read<ChatPage | null>(conn, at(id, `/earlier?before=${encodeURIComponent(before)}`), unlock, SESSION_TIMEOUT_MS);
   return { items: list(page?.items), earlier: page?.earlier === true };
 }
 
@@ -179,9 +179,9 @@ export async function openQuestions(conn: Connection, id: string, unlock?: strin
   return list((await read<{ questions: { question: ChatQuestion; item: string | null }[] } | null>(conn, at(id, '/questions'), unlock))?.questions);
 }
 
-/** A reply in spoken parts, for the player. */
+/** A reply in spoken parts, for the player. One that the chat no longer lists is read out of its session. */
 export async function spokenReply(conn: Connection, id: string, item: string, unlock?: string): Promise<Reply> {
-  const reply = await read<Omit<Reply, 'created_at'> | null>(conn, at(id, `/replies/${encodeURIComponent(item)}/spoken`), unlock);
+  const reply = await read<Omit<Reply, 'created_at'> | null>(conn, at(id, `/replies/${encodeURIComponent(item)}/spoken`), unlock, SESSION_TIMEOUT_MS);
   return { id: item, markdown: text(reply?.markdown), segments: list(reply?.segments), created_at: new Date().toISOString() };
 }
 

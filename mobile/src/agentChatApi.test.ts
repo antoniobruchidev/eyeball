@@ -100,6 +100,18 @@ it('what came before is waited for as long as the computer reads it', async () =
   jest.useRealTimers();
 });
 
+it('a reply to speak may have to be read out of the session, and is waited for as long', async () => {
+  jest.useFakeTimers();
+  fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))));
+  let failed: unknown = null;
+  spokenReply(conn, 'c_1', 'r', 'U').catch((e) => { failed = e; });
+  await jest.advanceTimersByTimeAsync(61_000);
+  expect(failed).toBeNull();
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(failed).toMatchObject({ kind: 'unreachable', timedOut: true });
+  jest.useRealTimers();
+});
+
 it.each([
   ['the list', () => listChats(conn), { chats: {} }],
   ['the list, empty', () => listChats(conn), null],

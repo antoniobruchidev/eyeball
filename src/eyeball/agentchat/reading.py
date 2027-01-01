@@ -57,13 +57,19 @@ class HistoryReader:
     async def read(self, session_ids: list[str], cwd: str, before: str | None = None) -> Page:
         """The last page of the first session, or the one before the item `before`, which may also be in one of the
         others: see `sessions.earlier_history`. If this is cancelled, the child has ended when it returns."""
-        return await unless_ending(self._in_turn(session_ids, cwd, before), self._stopping)
+        answer = await unless_ending(self._in_turn(session_ids, cwd, before=before), self._stopping)
+        return answer["items"], answer["earlier"]
 
-    async def _in_turn(self, session_ids: list[str], cwd: str, before: str | None) -> Page:
+    async def reply(self, session_ids: list[str], cwd: str, item_id: str) -> str:
+        """The text of the reply with that id in one of these sessions. As `read`."""
+        answer = await unless_ending(self._in_turn(session_ids, cwd, reply=item_id), self._stopping)
+        return answer["reply"]
+
+    async def _in_turn(self, session_ids: list[str], cwd: str, **wanted: str | None) -> dict:
         async with self._lock():
             try:
                 async with asyncio.timeout(LIMIT_SECONDS):
-                    code, out = await _run({"session_ids": session_ids, "cwd": cwd, "before": before,
+                    code, out = await _run({"session_ids": session_ids, "cwd": cwd, **wanted,
                                              "files_key": self._files_key.hex()})
             except TimeoutError:
                 log.warning("A session could not be read: it took over %s seconds", LIMIT_SECONDS)
@@ -72,8 +78,10 @@ class HistoryReader:
             answer = json.loads(out) if code == 0 else None
             if answer == "not found":
                 raise NotFound("That message is not in this session.")
-            return answer["items"], answer["earlier"]
-        except (ValueError, TypeError, KeyError):
+            if not {"reply"} <= answer.keys() and not {"items", "earlier"} <= answer.keys():
+                raise KeyError
+            return answer
+        except (ValueError, TypeError, KeyError, AttributeError):
             log.warning("A session could not be read: exit code %s", code)
             raise EyeballError(_FAILED) from None
 
@@ -108,13 +116,16 @@ async def _run(asked: dict) -> tuple[int, bytes]:
 def _main() -> None:
     signal.signal(signal.SIGALRM, signal.SIG_DFL)  # ends it at once, whatever it is doing
     signal.alarm(_CHILD_SECONDS)
-    from .sessions import earlier_history  # only the child needs it
+    from .sessions import claude_reply, earlier_history  # only the child needs them
 
     asked = json.load(sys.stdin)
+    session_ids, cwd = asked["session_ids"], asked["cwd"]
     try:
-        items, earlier = earlier_history(asked["session_ids"], asked["cwd"], asked["before"],
-                                         bytes.fromhex(asked["files_key"]))
-        answer = {"items": items, "earlier": earlier}
+        if "reply" in asked:
+            answer = {"reply": claude_reply(session_ids, cwd, asked["reply"])}
+        else:
+            items, earlier = earlier_history(session_ids, cwd, asked["before"], bytes.fromhex(asked["files_key"]))
+            answer = {"items": items, "earlier": earlier}
     except NotFound:
         answer = "not found"
     json.dump(answer, sys.stdout)  # in ASCII: a text may hold half an emoji

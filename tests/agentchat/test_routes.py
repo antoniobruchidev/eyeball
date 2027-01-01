@@ -532,6 +532,61 @@ def test_an_unfinished_reply_has_no_spoken_parts(here, agents, trusted):
         assert here.get(f"/api/chats/{chat}/replies/{id}/spoken").status_code == 404, id
 
 
+def spoken(client, chat, id):
+    answer = client.get(f"/api/chats/{chat}/replies/{id}/spoken")
+    return answer.status_code, answer.json().get("markdown", answer.json().get("detail"))
+
+
+def test_a_reply_that_left_the_list_is_spoken_from_the_session(here, repo, home, agents, trusted):
+    write_session(home, repo, texts=["q0", "a1"])
+    chat = new_chat(here, session_id=SESSION)
+    for number in range(201):
+        on_loop(here, agents.made[0].tell, ItemEvent({"id": f"n{number}:0", "t": "reply", "text": "x", "done": True}))
+    assert "m1:0" not in [item["id"] for item in here.app.state.chats.get(chat).snapshot()["items"]]
+    assert spoken(here, chat, "m1:0") == (200, "a1")
+
+
+def test_a_reply_of_before_clear_is_spoken_and_nothing_else_of_a_session(here, repo, home, agents, trusted):
+    write_session(home, repo, texts=["q0", "a1"])
+    write_session(home, repo, OTHER, texts=["q2", "a3"], first=2)
+    chat = new_chat(here, session_id=SESSION)
+    gone = (404, "There is no such reply.")
+    assert spoken(here, chat, "m3:0") == gone  # of another session of the repo
+    assert spoken(here, new_chat(here), "m1:0") == gone  # of a chat with no session
+    here.post(f"/api/chats/{chat}/messages", json={"text": "/clear"})
+    on_loop(here, agents.made[0].tell, SessionEvent(OTHER))
+    assert spoken(here, chat, "m3:0") == (200, "a3")
+    # Only of the session before, by now.
+    assert spoken(here, chat, "m1:0") == (200, "a1")
+    assert spoken(here, chat, "00000000-0000-4000-8000-000000000000") == gone  # the owner's own message
+    assert spoken(here, chat, "m9:0") == gone
+
+
+def test_a_reply_that_was_summed_up_is_said_to_be_out_of_reach(here, repo, home, agents, trusted):
+    write_session(home, repo, texts=["q0", "a1"])
+    chat = new_chat(here, session_id=SESSION)
+    on_loop(here, agents.made[0].tell, Compacted())
+    assert spoken(here, chat, "m9:0") == (
+        404, "This reply was summed up by Claude with what came before it, and cannot be read aloud.")
+
+
+def test_a_device_locked_while_a_reply_is_looked_for_gets_none(app, remote, here, device, repo, home, trusted):
+    write_session(home, repo, texts=["q0", "a1"])
+    chat = new_chat(here, session_id=SESSION)
+    headers = unlock(remote, device)
+    chats = app.state.chats.get(chat)
+    kind = chats.kind
+
+    async def meanwhile(*args):
+        await asyncio.to_thread(remote.post, "/api/terminal/lock", headers=headers)
+        return await kind.reply(*args)
+
+    chats.kind = replace(kind, reply=meanwhile)
+    chats._items.clear()
+    answer = remote.get(f"/api/chats/{chat}/replies/m1:0/spoken", headers=headers)
+    assert answer.json() == LOCKED
+
+
 def test_stop_and_settings_reach_claude(here, agents, trusted):
     chat = new_chat(here)
     agent = agents.made[0]
@@ -673,12 +728,13 @@ def test_a_session_that_cannot_be_read_is_said_plainly(here, repo, home, agents,
     assert answer.json()["detail"] == "What was said in this session could not be read. Try again."
 
 
-@pytest.mark.parametrize("what", ["resume", "earlier"])
+@pytest.mark.parametrize("what", ["resume", "earlier", "spoken"])
 def test_a_browser_that_leaves_ends_the_reading(app, here, repo, home, agents, trusted, monkeypatch, tmp_path, what):
     write_session(home, repo)
     path, body = "/api/chats", json.dumps({"agent": "claude", "session_id": SESSION}).encode()
-    if what == "earlier":
-        path, body = f"/api/chats/{new_chat(here, session_id=SESSION)}/earlier", b""
+    if what != "resume":
+        tail = "earlier" if what == "earlier" else "replies/m9:0/spoken"
+        path, body = f"/api/chats/{new_chat(here, session_id=SESSION)}/{tail}", b""
     made = len(agents.made)
     note = tmp_path / "pid"
     slow = tmp_path / "slow.py"
@@ -697,7 +753,7 @@ def test_a_browser_that_leaves_ends_the_reading(app, here, repo, home, agents, t
 
         async def send(message):
             pass
-        scope = {"type": "http", "method": "GET" if what == "earlier" else "POST", "path": path, "raw_path": path.encode(),
+        scope = {"type": "http", "method": "POST" if what == "resume" else "GET", "path": path, "raw_path": path.encode(),
                  "root_path": "", "scheme": "http", "query_string": b"before=m1:0", "http_version": "1.1",
                  "headers": [(b"host", HOST.encode()), (api.DASHBOARD_HEADER.lower().encode(), b"1"),
                              (b"content-type", b"application/json")],
@@ -1615,6 +1671,22 @@ def test_a_codex_session_goes_on_with_what_was_said(here, repo, codex, codex_tru
     earlier = here.get(f"/api/chats/{chat}/earlier?before=msg-0").json()
     assert ([item["text"] for item in earlier["items"]], earlier["earlier"]) == (["hello"], False)
     assert here.get(f"/api/chats/{chat}/earlier?before=no").status_code == 404
+
+
+def test_a_codex_reply_that_is_not_in_the_list_is_spoken_from_the_session(here, codex, codex_trusted):
+    newest_first = [{"type": "agentMessage", "id": f"msg-{number}", "text": "x"} for number in range(200)] + [
+        {"type": "agentMessage", "id": "msg-old", "text": "long ago"},
+        {"type": "userMessage", "id": "u-old", "content": [{"type": "text", "text": "hello"}]}]
+    codex.on("thread/items/list", {"result": {"nextCursor": None, "data": [
+        {"turnId": "tu-0", "item": item} for item in newest_first]}})
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    assert "msg-old" not in [item["id"] for item in here.app.state.chats.get(chat).snapshot()["items"]]
+    path = f"/api/chats/{chat}/replies"
+    answer = here.get(f"{path}/msg-old/spoken")
+    assert answer.json().get("markdown") == "long ago", answer.json()
+    for id in ("u-old", "no"):
+        answer = here.get(f"{path}/{id}/spoken")
+        assert (answer.status_code, answer.json()["detail"]) == (404, "There is no such reply."), id
 
 
 def test_a_session_without_a_title_takes_it_from_the_first_message(app, here, repo, codex, codex_trusted):

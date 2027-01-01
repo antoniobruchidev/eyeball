@@ -84,7 +84,8 @@ const MODES = new Map([
 export const modeName = (mode: string) => MODES.get(mode) ?? visible(mode);
 
 /** What became of a question that is over, in short, in the words of the dashboard. */
-export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
+export function outcomeOf(q: ChatQuestion): string {
+  const { kind, state, answer } = q;
   if (state === 'answered' && answer) {
     const plan = kind === 'plan';
     switch (answer.answer) {
@@ -92,7 +93,7 @@ export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
       case 'always': return 'Always allowed';
       case 'allow':
         if (answer.answers) return Object.values(answer.answers).join('; ');
-        return plan ? 'Approved' : 'Allowed once';
+        return plan ? 'Approved' : allowWords(q).replace('Allow', 'Allowed');
     }
   }
   return 'No longer asked';

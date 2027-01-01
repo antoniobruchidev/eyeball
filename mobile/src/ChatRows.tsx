@@ -21,6 +21,8 @@ interface Props {
   unfolded: ReadonlySet<string>;
   onToggle: (keys: string[], open: boolean) => void;
   onPlay: (reply: ReplyItem) => void;
+  /** This reply is being fetched to be read. */
+  fetching: boolean;
   /** The chat is over: a reply that is not done will not be. */
   over: boolean;
   /** The chat is gone: nothing of it can be asked for. */
@@ -28,7 +30,7 @@ interface Props {
   background: ChatState['background'];
 }
 
-export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggle, onPlay, over, gone, background }: Props) {
+export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggle, onPlay, fetching, over, gone, background }: Props) {
   const colors = useColors();
   switch (row.kind) {
     case 'user':
@@ -37,7 +39,7 @@ export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggl
       return (
         <View style={styles.reply}>
           <Markdown text={row.item.text} document copy={row.item.done || over} />
-          {row.item.done && !gone && <View style={styles.buttons}><Button title="Play" onPress={() => onPlay(row.item)} /></View>}
+          {row.item.done && !gone && <View style={styles.buttons}><Button title="Play" busy={fetching} onPress={() => onPlay(row.item)} /></View>}
         </View>
       );
     case 'note':
@@ -69,7 +71,7 @@ export const ChatRow = memo(function ChatRow({ row, agentName, unfolded, onToggl
 
 /** A piece of one reply must not draw the others again: the view keeps the items that did not change. */
 function sameRow(a: Props, b: Props): boolean {
-  if (a.row.kind !== b.row.kind || a.over !== b.over || a.gone !== b.gone || a.agentName !== b.agentName || a.onPlay !== b.onPlay) return false;
+  if (a.row.kind !== b.row.kind || a.over !== b.over || a.gone !== b.gone || a.agentName !== b.agentName || a.onPlay !== b.onPlay || a.fetching !== b.fetching) return false;
   if (a.row.kind === 'steps' || a.row.kind === 'running') {
     if (a.unfolded !== b.unfolded || a.background !== b.background) return false;
   }

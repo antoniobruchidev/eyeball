@@ -48,6 +48,10 @@ class CodexReader:
         """As `HistoryReader.read`."""
         return await self._limited(lambda: self._history(session_ids, cwd, before))
 
+    async def reply(self, session_ids: list[str], cwd: str, item_id: str) -> str:
+        """As `HistoryReader.reply`."""
+        return await self._limited(lambda: self._reply(session_ids, cwd, item_id))
+
     async def close(self) -> None:
         """Ends the program, also for those who wait for an answer. The next one who asks starts it again."""
         await asyncio.gather(*(self._end(program) for program in self._programs))
@@ -110,6 +114,18 @@ class CodexReader:
             raise NotFound("That message is not in this session.")
         start = _start(newest_first)
         return newest_first[::-1][start:], start > 0
+
+    async def _reply(self, session_ids: list[str], cwd: str, item_id: str) -> str:
+        """Read from the newest on, up to where it is."""
+        async with self._codex() as codex:
+            for session_id in session_ids:
+                params = {"threadId": session_id, "sortDirection": "desc", "limit": _PAGE}
+                async for page in codex.pages("thread/items/list", params, _CALL_SECONDS):
+                    items = [entry.get("item") for entry in reversed(page) if isinstance(entry, dict)]
+                    for item in await asyncio.to_thread(codex_items.history, items, self._files_key, cwd):
+                        if item["id"] == item_id and item["t"] == "reply":
+                            return item["text"]
+        raise NotFound("That message is not in this session.")
 
     async def _list(self, repo_root: Path) -> list[dict]:
         async with self._codex() as codex:

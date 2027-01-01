@@ -428,8 +428,18 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
             for question in find(chat_id).open_questions()]}
 
     @router.get("/{chat_id}/replies/{item_id}/spoken")
-    async def spoken_reply(chat_id: str, item_id: str, unlock: Unlock):
-        markdown = find(chat_id).finished_reply(item_id)
+    async def spoken_reply(chat_id: str, item_id: str, request: Request, unlock: Unlock):
+        chat = find(chat_id)
+        markdown = chat.finished_reply(item_id)
+        if markdown is None:  # an older one: the session has it
+            try:
+                markdown = await _unless_left(request, chat.kind.reply(chat.sessions(), str(chat.cwd), item_id))
+            except NotFound:
+                if not chat.compacted:
+                    raise NotFound("There is no such reply.") from None
+                raise NotFound(f"This reply was summed up by {chat.kind.name} with what came before it, "
+                               "and cannot be read aloud.") from None
+            still_unlocked(unlock)
         return {"id": item_id, "markdown": markdown, "segments": replies.segments(markdown)}
 
     @router.post("/{chat_id}/messages")

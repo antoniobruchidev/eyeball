@@ -54,6 +54,19 @@ async def appears(path):
     return path.read_text()
 
 
+def test_it_gives_one_reply_of_one_of_the_sessions(tmp_path, claude_home):
+    store(claude_home, tmp_path, [prompt("one"), says(1), prompt("two"), says(3)], SESSION)
+    store(claude_home, tmp_path, [prompt("three"), says(5)], OTHER)
+
+    async def test():
+        reader = HistoryReader()
+        assert await reader.reply([OTHER, SESSION], str(tmp_path), "m1:0") == "ok"
+        for sessions, id in (([OTHER], "m1:0"), ([SESSION], "m9:0"), ([], "m1:0")):
+            with pytest.raises(NotFound):
+                await reader.reply(sessions, str(tmp_path), id)
+    run(test())
+
+
 def test_it_gives_what_the_session_holds(tmp_path, claude_home, monkeypatch):
     (tmp_path / "eyeball.py").write_text("raise SystemExit('not this one')")  # the folder it is started from is no source
     monkeypatch.chdir(tmp_path)

@@ -136,6 +136,21 @@ describe('what it shows', () => {
     expect(mockRead.read).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }));
   });
 
+  it('the Play that was tapped shows that it is working', async () => {
+    mockChat.view = view([reply('r1'), reply('r2')]);
+    let come!: (reply: unknown) => void;
+    mockApi.spoken.mockReturnValue(new Promise((done) => { come = done; }));
+    await show();
+    const busy = () => buttons('Play').map((b) => b.props.accessibilityState.busy);
+    await press('Play');
+    expect(busy()).toEqual([true, false]);
+    await act(async () => come({ id: 'r1', markdown: 'text of r1', segments: [], created_at: '' }));
+    expect(busy()).toEqual([false, false]);
+    mockApi.spoken.mockRejectedValue(new ApiError('server', 'There is no such reply.'));
+    await press('Play');
+    expect(busy()).toEqual([false, false]);
+  });
+
   it('a piece of one reply does not draw the others again', async () => {
     const first = reply('r1');
     mockChat.view = view([first, reply('r2', 'half', false)]);
@@ -662,14 +677,15 @@ describe('a take back whose answer is lost', () => {
     expect(field().value).toBe('typed since');
   });
 
-  it('shows them under Not sent in a chat that is gone when it is opened again', async () => {
+  it('does not call them not sent in a chat that is gone when it is opened again', async () => {
     await lose();
     await type('');
     await act(async () => tree.unmount());
     Object.assign(mockChat, { phase: 'gone', view: { state: null, items: [], earlier: false } });
     await show();
-    expect(words()).toContain('Not sent');
+    expect(words()).toContain('It is not known whether this was sent.');
     expect(words()).toContain('and this');
+    expect(words()).not.toContain('Not sent');
   });
 
   it.each(['before', 'after'])('words that come back %s a send is answered do not double what was sent', async (when) => {

@@ -26,13 +26,28 @@ export function powerFor(state: RepoState, computer: Pick<ComputerView, 'name' |
 export const TITLE: Record<PowerAction, string> = { start: 'Start', stop: 'Stop', restart: 'Restart' };
 export const UNDER_WAY: Record<PowerAction, string> = { start: 'Starting…', stop: 'Stopping…', restart: 'Restarting…' };
 
-/** What stopping ends. `sessions` null: the repo could not tell. */
-export function endsText(action: 'stop' | 'restart', name: string, sessions: number | null): Question {
-  const body = sessions === null ? 'It is not known whether terminals are open there. Any that are open end, and Claude if it runs in them.'
-    : sessions === 0 ? `No terminal is open. ${action === 'stop' ? 'Testers can’t reach it until you start it again.' : 'It is back in a moment.'}`
-    : sessions === 1 ? 'Its open terminal ends, and Claude if it runs there.'
-      : `Its ${sessions} open terminals end, and Claude if it runs there.`;
-  return { title: `${TITLE[action]} ${name}?`, body, button: TITLE[action] };
+/** What is open in a repo: terminals, and chats of its dashboard that run. */
+export interface Open { terminals: number; chats: number }
+
+/** What stopping ends. A number is the manager's count, of both together; null: the repo could not tell. */
+export function endsText(action: 'stop' | 'restart', name: string, open: Open | number | null): Question {
+  return { title: `${TITLE[action]} ${name}?`, body: endsBody(action, open), button: TITLE[action] };
+}
+
+function endsBody(action: 'stop' | 'restart', open: Open | number | null): string {
+  if (open === null) return 'It is not known whether terminals or chats are open there. Any that are open end, and Claude if it runs in them.';
+  const none = `No terminal or chat is open. ${action === 'stop' ? 'Testers can’t reach it until you start it again.' : 'It is back in a moment.'}`;
+  if (typeof open === 'number') {
+    if (open === 0) return none;
+    return `${open === 1 ? '1 terminal or chat is open there and ends' : `${open} terminals and chats are open there and end`}, and Claude if it runs in a terminal.`;
+  }
+  const { terminals, chats } = open;
+  if (terminals && chats) {
+    return `${chats} ${chats === 1 ? 'chat' : 'chats'} and ${terminals} open ${terminals === 1 ? 'terminal' : 'terminals'} end, and Claude if it runs in a terminal.`;
+  }
+  if (chats) return chats === 1 ? 'Its running chat ends.' : `Its ${chats} running chats end.`;
+  if (terminals) return terminals === 1 ? 'Its open terminal ends, and Claude if it runs there.' : `Its ${terminals} open terminals end, and Claude if it runs there.`;
+  return none;
 }
 
 const STAYS = 'and it no longer buzzes here. Nothing changes on the computer.';
@@ -66,10 +81,10 @@ export interface PowerSteps {
   start(): Promise<unknown>;
   stop(confirm: boolean): Promise<Stopped | null>;
   restart(confirm: boolean): Promise<Stopped | null>;
-  /** How many terminals are open now; null when nobody knows. */
-  count(): Promise<number | null>;
+  /** What is open now; null when nobody knows. */
+  count(): Promise<Open | null>;
   /** Shows what ends, and settles with the answer. */
-  ask(sessions: number | null): Promise<boolean>;
+  ask(open: Open | number | null): Promise<boolean>;
 }
 
 /** Starts, or asks and then stops or restarts. If none was said to be open, the computer checks that once more, and
@@ -78,6 +93,6 @@ export async function runPower(action: PowerAction, steps: PowerSteps): Promise<
   if (action === 'start') { await steps.start(); return; }
   const open = await steps.count();
   if (!await steps.ask(open)) return;
-  const first = await steps[action](open !== 0);
+  const first = await steps[action](open === null || open.terminals + open.chats > 0);
   if (first && !first.done && (first.sessions === null || await steps.ask(first.sessions))) await steps[action](true);
 }

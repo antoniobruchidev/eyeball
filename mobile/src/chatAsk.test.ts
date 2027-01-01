@@ -109,6 +109,14 @@ it('outcomeOf: what became of it, in short', () => {
   expect([outcomeOf(q({ state: 'gone' })), done('maybe')]).toEqual(['No longer asked', 'No longer asked']);
 });
 
+it.each<[string, Partial<ChatQuestion>, string]>([
+  ['rights until the turn ends', { tool: 'Permissions', input: { network: true } }, 'Allowed until this turn ends'],
+  ['more until the session ends', { tool: 'Patch', input: { changes: [], 'also asks for, until this session ends': '/w' } }, 'Allowed until this session ends'],
+  ['this once', { tool: 'Bash' }, 'Allowed once'],
+])('outcomeOf says how long a yes lasts: %s', (_name, over, said) => {
+  expect(outcomeOf(q({ ...over, state: 'answered', answer: { answer: 'allow', reason: null, answers: null } }))).toBe(said);
+});
+
 describe('chatDrawing: a change of files that Codex asks for', () => {
   // As `_changes` of the server's `codex_items.py` makes them.
   const changes = [

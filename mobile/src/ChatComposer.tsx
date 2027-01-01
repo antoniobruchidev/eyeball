@@ -148,7 +148,7 @@ export function ChatComposer({ repo, id, name, view, gone, over, spoken: { voice
         {!gone && state?.reason && line(state.reason)}
         {line('Resume it on the computer')}
         {/* Of a gone chat opened anew nothing is known but what was asked back. */}
-        <Unsent queue={state?.queue ?? asked} draft={draft} error={sending.error} />
+        <Unsent queue={state?.queue ?? NONE_ASKED} asked={state ? NONE_ASKED : asked} draft={draft} error={sending.error} />
         {/* A take that was under way: it can be heard and thrown away, not sent. */}
         {speaking && (voice.state.kind === 'stopping' || voice.state.kind === 'review' || voice.state.kind === 'sending' || voice.state.kind === 'error') && card}
       </View>
@@ -178,14 +178,17 @@ export function ChatComposer({ repo, id, name, view, gone, over, spoken: { voice
   );
 }
 
-/** The owner's words that a chat which is over did not get, to be copied from here. */
-function Unsent({ queue, draft, error }: { queue: (Asked & { files?: ChatState['queue'][number]['files'] })[]; draft: string; error: string | null }) {
+/** The owner's words that a chat which is over did not get, and those of which that is not known (`asked`), to be
+ * copied from here. */
+function Unsent({ queue, asked, draft, error }: { queue: (Asked & { files?: ChatState['queue'][number]['files'] })[]; asked: Asked[]; draft: string; error: string | null }) {
   const colors = useColors();
-  if (queue.length === 0 && draft === '' && error === null) return null;
+  const not = queue.length > 0 || draft !== '' || error !== null;
+  if (!not && asked.length === 0) return null;
   const words = (text: string) => <Text selectable style={[styles.line, { color: colors.text }]}>{text}</Text>;
+  const title = (text: string) => <Text style={[styles.title, { color: colors.text }]}>{text}</Text>;
   return (
     <ScrollView style={styles.queue} contentContainerStyle={styles.queued}>
-      <Text style={[styles.title, { color: colors.text }]}>Not sent</Text>
+      {not && title('Not sent')}
       {error && <Text selectable style={[styles.line, { color: colors.error }]}>{error}</Text>}
       {queue.map((m) => (
         <View key={m.id} style={[styles.waiting, { backgroundColor: colors.card }]}>
@@ -194,6 +197,8 @@ function Unsent({ queue, draft, error }: { queue: (Asked & { files?: ChatState['
         </View>
       ))}
       {draft !== '' && words(draft)}
+      {asked.length > 0 && title('It is not known whether this was sent.')}
+      {asked.map((m) => <View key={m.id} style={[styles.waiting, { backgroundColor: colors.card }]}>{words(m.text)}</View>)}
     </ScrollView>
   );
 }

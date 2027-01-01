@@ -323,6 +323,22 @@ describe('when the answer does not go through', () => {
     expect(said()).toBe('It is no longer open. Your answer may have arrived.');
   });
 
+  it('no answer in time from a computer that can not be asked: stops asking and says to look there', async () => {
+    mockAnswer.mockRejectedValue(new ApiError('unreachable', 'x'));
+    // A server from before the route of the open questions.
+    mockOpen.mockRejectedValue(new ApiError('gone', 'Not Found'));
+    const q = question();
+    show(q);
+    pass(500);
+    await tap('Allow once');
+    await passAsync(60_000);
+    expect(said()).toBe('It is not known whether your answer arrived. Look on the computer.');
+    expect(mockOpen).toHaveBeenCalledTimes(1);
+    expect(mockAnswer).toHaveBeenCalledTimes(1);
+    change({ ...q, state: 'answered', answer: { answer: 'deny', reason: null, answers: null } });
+    expect(tree.toJSON()).toBeNull();
+  });
+
   it('the unlock ran out: it is forgotten and nothing is sent again by itself', async () => {
     mockAnswer.mockRejectedValue(new ApiError('locked', 'x', 'locked'));
     const q = question();
@@ -514,7 +530,8 @@ describe('a 404 that the server did not write', () => {
   });
   it('does not end the asking after a lost answer', async () => {
     mockAnswer.mockRejectedValue(new ApiError('unreachable', 'x'));
-    mockOpen.mockRejectedValue(new ApiError('gone', 'Not Found'));
+    // What the app says of a 404 with no words of a server.
+    mockOpen.mockRejectedValue(new ApiError('gone', 'That is not there any more'));
     show(question());
     pass(500);
     await tap('Allow once');

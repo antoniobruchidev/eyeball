@@ -9,7 +9,7 @@ from pathlib import Path
 from eyeball.agentchat.agents import AgentKind
 from eyeball.agentchat.model import AgentInfo, Ended
 from eyeball.agentchat.trust import Trust
-from eyeball.errors import EyeballError
+from eyeball.errors import EyeballError, NotFound
 
 MODES = [{"value": value, "name": name, "about": None} for value, name in
          [("default", "Asks first"), ("acceptEdits", "Accepts edits"), ("plan", "Plans"), ("auto", "Automatic")]]
@@ -132,9 +132,12 @@ def fake_kind(agents: FakeAgents, id="claude", name="Claude", **changes) -> Agen
     async def history(session_ids, cwd, before):
         return [], False
 
+    async def reply(session_ids, cwd, item_id):
+        raise NotFound("That message is not in this session.")
+
     return AgentKind(**{
         "id": id, "name": name, "cli": lambda: f"/bin/{id}", "missing": f"{name} was not found on this computer.",
-        "make": agents, "sessions": sessions, "history": history, "whereabouts": lambda: lambda session_id: None,
+        "make": agents, "sessions": sessions, "history": history, "reply": reply, "whereabouts": lambda: lambda session_id: None,
         "trust": Trust(Path("/nonexistent/trusted")), "what_starts": lambda repo_root: {"digest": id},
         "trust_question": f"Do you trust this repo with {name}?", "terminal": lambda cli, session_id: [cli, session_id],
         **changes})

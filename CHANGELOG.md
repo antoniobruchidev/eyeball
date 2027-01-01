@@ -11,12 +11,16 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Added
 
-- The phone app shows your running chats with Claude and Codex, live, with their
-  questions, and buzzes when one replies or asks. It needs version 1.1.0 of the app.
+- The phone app shows your running chats with Claude and Codex, live, and you can
+  write to them and answer their questions. It needs version 1.1.0 of the app.
+- Your phone buzzes when a chat replies or asks something. This comes with the
+  server, whatever version the app is.
 
-### Fixed
+### Changed
 
-- A session in a chat window of the dashboard is no longer missing on the phone.
+- The phone app's Claude page is now called Chats.
+- Before it stops or restarts a repo, the phone app names the running chats that
+  end, as well as the open terminals.
 
 ## [0.3.0] - 2027-01-01
 

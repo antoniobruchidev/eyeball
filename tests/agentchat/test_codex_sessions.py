@@ -269,6 +269,20 @@ def test_a_page_goes_up_to_a_reply_or_an_action_however_far(codex, repo):
     assert (len(items), items[0]["text"], earlier) == (301, "a1", True)
 
 
+def test_it_gives_one_reply_however_far_back(codex, repo):
+    codex.on("thread/items/list", {"pages": {**stored([says(number) for number in range(300)]),
+                                             **stored([says(900), runs(1, repo), asks(1)], id=B)}})
+
+    async def test(reader):
+        assert await reader.reply([B, A], str(repo), "m900") == "a900"
+        assert len(sent(codex, "thread/items/list")) == 1  # it stops where it is found
+        assert await reader.reply([B, A], str(repo), "m0") == "a0"
+        for id in ("u1", "exec-1", "m999"):
+            with pytest.raises(NotFound):
+                await reader.reply([B, A], str(repo), id)
+    reading(codex, test)
+
+
 @pytest.mark.parametrize("before", ["m9", "", "u1"])
 def test_a_before_that_is_not_there_is_refused(codex, repo, before):
     codex.on("thread/items/list", {"pages": stored([asks(1), says(1)])})

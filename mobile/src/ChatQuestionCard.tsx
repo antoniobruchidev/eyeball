@@ -16,10 +16,13 @@ const MAX_REASON = 2000;
 /** How long after a lost answer, and between tries, the computer is asked what is so. */
 const CHECK_MS = 3000;
 /** The refusals of the server's `agentchat` that say that the question is over: its 409s and its 404s. Any other 404 is
- * a failure on the way. */
+ * a failure on the way, but for `NO_ROUTE`. */
 const OVER = ['Already answered.', 'This is no longer asked.'];
 const NOT_THERE = ['There is no such chat.', 'There is no such question.'];
 const isOver = (e: unknown): e is ApiError => (isApiError(e, 'server') && OVER.includes(e.message)) || (isApiError(e, 'gone') && NOT_THERE.includes(e.message));
+/** A computer of before the route of the open questions answers so, and always will. */
+const NO_ROUTE = 'Not Found';
+const CANNOT_CHECK = 'It is not known whether your answer arrived. Look on the computer.';
 /** After a lost answer: it may have been the one that closed it. */
 const NOT_OPEN = 'It is no longer open. Your answer may have arrived.';
 
@@ -50,10 +53,10 @@ export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, mov
   const [reason, setReason] = useDraft(repo, `reason ${q.id}`, '');
 
   /** When the computer was last asked about a question whose answer was lost, and whether it still asked it. */
-  const [checked, setChecked] = useState({ id: '', at: 0, over: false });
-  const { at: readAt, over } = checked.id === q.id ? checked : { at: 0, over: false };
+  const [checked, setChecked] = useState({ id: '', at: 0, over: false, cannot: false });
+  const { at: readAt, over, cannot } = checked.id === q.id ? checked : { at: 0, over: false, cannot: false };
   const lost = given?.kind === 'unknown';
-  const waiting = lost && given.at >= readAt && token !== undefined;
+  const waiting = lost && !cannot && given.at >= readAt && token !== undefined;
   const latest = useRef(conn);
   latest.current = conn;
   useEffect(() => {
@@ -64,10 +67,11 @@ export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, mov
       const at = Date.now();
       try {
         const open = await openQuestions(latest.current, chat, token);
-        if (!stopped) setChecked({ id: q.id, at, over: !open.some((o) => o.question.id === q.id) });
+        if (!stopped) setChecked({ id: q.id, at, over: !open.some((o) => o.question.id === q.id), cannot: false });
       } catch (e) {
         if (stopped) return;
-        if (isOver(e)) setChecked({ id: q.id, at, over: true });
+        if (isOver(e)) setChecked({ id: q.id, at, over: true, cannot: false });
+        else if (isApiError(e, 'gone') && e.message === NO_ROUTE) setChecked({ id: q.id, at: 0, over: false, cannot: true });
         else if (isApiError(e, 'locked') && e.lockReason === 'locked') lock.forget(latest.current, token!);
         else timer = setTimeout(() => void ask(), CHECK_MS);
       }
@@ -112,7 +116,7 @@ export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, mov
 
   if (q.state !== 'open') return null;
   // Where the card was, it says why it is gone.
-  const said = given?.kind === 'refused' && given.reason === 'already_answered' ? given.text : lost && over ? NOT_OPEN : null;
+  const said = given?.kind === 'refused' && given.reason === 'already_answered' ? given.text : lost && over ? NOT_OPEN : lost && cannot ? CANNOT_CHECK : null;
   if (said !== null) return <Text accessibilityLiveRegion="polite" style={[styles.said, { color: colors.text }]}>{said}</Text>;
   if (view.kind === 'gone') return null;
 

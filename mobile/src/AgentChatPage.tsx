@@ -140,8 +140,17 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
     });
   };
 
+  /** The reply that is being fetched: an old one can take a while. */
+  const [fetching, setFetching] = useState<string | null>(null);
   const play = useRef<(reply: ReplyItem) => void>(() => {});
-  play.current = (reply) => once('play', () => aloud.readFrom(() => withUnlock((token) => spokenReply(conn, id, reply.id, token))));
+  play.current = (reply) => once('play', async () => {
+    setFetching(reply.id);
+    try {
+      await aloud.readFrom(() => withUnlock((token) => spokenReply(conn, id, reply.id, token)));
+    } finally {
+      setFetching(null);
+    }
+  });
   const onPlay = useCallback((reply: ReplyItem) => play.current(reply), []);
 
   // The cards stand between the list and the field, so that what is written meanwhile does not move them.
@@ -159,7 +168,7 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
         <FlatList ref={list} data={entries} keyExtractor={(e) => e.id} extraData={unfolded} contentContainerStyle={styles.page} initialNumToRender={30} keyboardShouldPersistTaps="handled"
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           renderItem={({ item: e }) => (e.kind !== 'notice'
-            ? <ChatRow row={e} agentName={name} unfolded={unfolded} onToggle={toggle} onPlay={onPlay} over={over} gone={gone} background={state?.background ?? NONE} />
+            ? <ChatRow row={e} agentName={name} unfolded={unfolded} onToggle={toggle} onPlay={onPlay} fetching={e.kind === 'reply' && e.item.id === fetching} over={over} gone={gone} background={state?.background ?? NONE} />
             : e.item.kind === 'reply' ? cards.card(e.item)
             : <Asked text={e.item.message || e.item.first_line} onDismiss={() => dismiss(key, e.item.id)} />)}
           // Always there, so that what holds the place counts the same rows before and after the last page.

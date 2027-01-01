@@ -113,6 +113,15 @@ def earlier_history(session_ids: list[str], cwd: str, before: str | None,
     raise NotFound("That message is not in this session.")
 
 
+def claude_reply(session_ids: list[str], cwd: str, item_id: str) -> str:
+    """The text of the reply with that id in one of these sessions. `codex_sessions.CodexReader._reply` is Codex's."""
+    for session_id in session_ids:
+        for item in history(get_session_messages(session_id, cwd)):
+            if item["id"] == item_id and item["t"] == "reply":
+                return item["text"]
+    raise NotFound("That message is not in this session.")
+
+
 def check_id(session_id: str) -> str:
     """The id as Claude writes it, in lower case."""
     if not _UUID.fullmatch(session_id):
