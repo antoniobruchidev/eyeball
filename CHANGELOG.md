@@ -22,6 +22,11 @@ own store version numbers; each release says which app versions it pairs with.
 - Before it stops or restarts a repo, the phone app names the running chats that
   end, as well as the open terminals.
 
+### Fixed
+
+- In a chat with Claude, "Always allow" is no longer offered where Claude would ask
+  again anyway, as for files outside the repo. The card says why.
+
 ## [0.3.0] - 2027-01-01
 
 Works with the phone app 1.0.0. What needs version 1.1.0 of the app, below, works

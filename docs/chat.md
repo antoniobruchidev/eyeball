@@ -260,7 +260,10 @@ Claude's helpers.
 
 - **Allow once** allows this one thing.
 - **Always allow...** appears when Claude Code offers a rule. It shows the exact
-  rule and where it is saved, and sets it only after a second click.
+  rule and where it is saved, and sets it only after a second click. For a command
+  that uses a file outside the chat's folder there is no such button: Claude Code
+  asks for those each time, whatever the rule, and the card says so. It also says so
+  if Claude asks again for something that you always allowed in this chat.
 - **Deny** says no. You can write a reason, which Claude reads.
 
 What your settings already allow is not asked about.

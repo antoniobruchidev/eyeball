@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for Python caches, virtualenvs, eyeball state, built dashboard assets and generated agent skills. <!--hash:c1fd2541-->
 - `.mcp.json` — Project MCP config; registers the eyeball MCP server, launched through the eyeball mcp command. <!--hash:bd1fb24d-->
 - `.python-version` — Pins the Python version (3.14.4) used by this project's tooling. <!--hash:0104088a-->
-- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:4aaab95c-->
+- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:bd45ee60-->
 - `CLAUDE.md` — Instructions for agents working in this repo: every user-visible change adds one plain line to CHANGELOG.md under Unreleased, in the same commit. <!--hash:ab563511-->
 - `LICENSE` — GNU Affero General Public License version 3 text, covering the server, the dashboard and everything outside mobile/. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — AGPL section 7(b) additional term: every copy with a user interface keeps a visible "Built on Eyeball by Antonio Bruchi" link. <!--hash:4fdf0ff4-->
@@ -21,7 +21,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## docs/
 
-- `chat.md` — Guide to the chats with Claude and Codex in the dashboard: starting and trust, writing, giving files, copying, modes, questions, sessions and terminals, the phone, privacy, and what is not there yet. <!--hash:a74aecc1-->
+- `chat.md` — Guide to the chats with Claude and Codex in the dashboard: starting and trust, writing, giving files, copying, modes, questions, sessions and terminals, the phone, privacy, and what is not there yet. <!--hash:bf34d37b-->
 - `development.md` — Guide to working on eyeball itself: dev environment setup, running the working tree, tests and builds, and making a release. <!--hash:f9bb9023-->
 - `docs-strip.md` — Explains the docs strip above the queue, which lists the CLAUDE.md and project memory files a coding agent reads, and how to open them. <!--hash:505503e2-->
 - `files.md` — Owner-only guide to the dashboard Files window for browsing the repo, the file viewer, and files Claude sends for review, also on the phone. <!--hash:77474c8d-->
@@ -475,7 +475,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `attachments.py` — Keeps the files the owner gives to a chat, with safe names, limits and tidying, and writes the sealed block that tells Claude where they are. <!--hash:da764d7e-->
 - `brought.py` — Finds the skills, commands, agents and workflows a repo brings, for the trust question, and walks its folders for Codex's too. <!--hash:ad2bd36e-->
 - `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, notices for the phone, limits, and when a chat ends. <!--hash:8b95ec85-->
-- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:d5f20282-->
+- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:1e911e18-->
 - `claude_items.py` — Turns Claude's messages, live or from a session's file, into chat items and events with the same ids. <!--hash:9ef30ff5-->
 - `codex.py` — Codex behind a chat: starts and turns with named limits, modes, commands, background work and ending; whatever is unclear is a no. <!--hash:5a8766b3-->
 - `codex_cards.py` — Keeps Codex's plans and choices open as cards after its turn, and takes their answers back to it. <!--hash:eb404d5c-->
@@ -639,7 +639,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_attachments.py` — Tests attached files: names, safe keeping, limits, tidying, and that no text or name can forge the block for Claude. <!--hash:a2b415b5-->
 - `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:0048b3e6-->
 - `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:d0d39296-->
-- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:5a2e5ea3-->
+- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:db731c6f-->
 - `test_claude_items.py` — Tests the chat items made from live messages and from stored sessions. <!--hash:2390b8aa-->
 - `test_codex_agent.py` — Tests what Codex is asked for and what the chat is told: limits, modes, turns, Stop, /clear and endings. <!--hash:58f143b3-->
 - `test_codex_items.py` — Tests the chat items made from what Codex tells live and from its stored sessions. <!--hash:408dfddd-->

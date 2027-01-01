@@ -588,6 +588,45 @@ def test_no_rule_offered_means_no_always(suggestions):
     assert isinstance(outcome, PermissionResultDeny)
 
 
+FOLDER = PermissionUpdate(type="addDirectories", directories=["/other"], destination="session")
+
+
+def test_no_always_for_a_command_that_reaches_outside_the_folder():
+    # Seen with Claude Code 2.1.358: it saves the rule, and asks for the same command again.
+    outcome, question = answered(Owner(allow(answer="always")), "Bash", BASH, suggestions=[RULE, FOLDER],
+                                 blocked_path="/other/file", decision_reason="Not in a rule.")
+    assert question["always"] is None
+    assert question["why"] == (
+        "Not in a rule. This uses /other/file, which is outside this chat's folder, so Claude asks each time.")
+    assert isinstance(outcome, PermissionResultDeny)
+
+
+@pytest.mark.parametrize("tool, context", [
+    ("Bash", {"blocked_path": "/repo/file", "suggestions": [RULE, FOLDER]}),
+    ("Bash", {"blocked_path": "file", "suggestions": [RULE, FOLDER]}),
+    ("Bash", {"blocked_path": "/other/file", "suggestions": [RULE]}),
+    ("Read", {"blocked_path": "/other/file", "suggestions": [RULE, FOLDER]}),
+])
+def test_always_stays_where_its_rule_is_enough(tool, context):
+    _, question = answered(Owner(allow()), tool, BASH, **context)
+    assert question["always"] and question["why"] is None
+
+
+def test_a_rule_that_did_not_stop_the_question_is_not_offered_again():
+    other = PermissionUpdate(type="addRules", behavior="allow", destination="localSettings",
+                             rules=[PermissionRuleValue("Bash", "ls")])
+
+    async def run(owner, *suggestions):
+        client = FakeClient()
+        async with running(client, owner):
+            for rule in suggestions:
+                await client.ask("Bash", BASH, suggestions=[rule])
+        return [(bool(question["always"]), question["why"]) for question in owner.questions]
+    again = (False, "You always allowed this before, but Claude asks for it each time.")
+    assert asyncio.run(run(Owner(allow(answer="always")), RULE, RULE, other)) == [(True, None), again, (True, None)]
+    assert asyncio.run(run(Owner(allow()), RULE, RULE)) == [(True, None), (True, None)]
+
+
 def test_an_unchecked_call_says_nothing_checked_it():
     # Claude Code drops a rule sent with such an answer, so none is offered.
     _, question = answered(Owner(allow()), "Bash", BASH, auto_mode_unchecked=True, suggestions=[RULE],

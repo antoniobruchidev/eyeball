@@ -27,6 +27,7 @@ from claude_agent_sdk import (
     ToolResultBlock,
     UserMessage,
 )
+from claude_agent_sdk.types import PermissionRuleValue
 
 from ..errors import EyeballError, ValidationError
 from .claude_items import Items
@@ -73,6 +74,8 @@ _PLAN_OF_ENDED_CHAT = "The chat ended, so the plan was not approved."
 _ENDED_FOR_BYPASS = "Claude switched to a mode that asks no questions, so the chat was ended."
 _ENDED_WITH_PLAN = "The mode could not be set, so the plan was not approved and the chat was ended."
 _UNCHECKED = "Nothing has checked this call."
+_OUTSIDE = "This uses {path}, which is outside this chat's folder, so Claude asks each time."
+_ASKS_ANYWAY = "You always allowed this before, but Claude asks for it each time."
 _TAKE_BACK_SECONDS = 5  # the SDK itself would wait a minute
 # The SDK's own limit of 1 MB ends the chat at the first bigger message, such as a picture Claude reads.
 _LARGEST_MESSAGE = 64 * 1024 * 1024
@@ -154,6 +157,7 @@ class ClaudeAgent:
         self._picks_under_way = 0  # those that wait for their turn too
         self._changing_mode = asyncio.Lock()  # the owner's changes, one at a time and in their order
         self._open_plans: set[str] = set()  # ids of the questions
+        self._always_allowed: set[tuple[str, str]] = set()  # the rules the owner set here, and where they are saved
         self._resuming = False  # while the mode and model of before are being set
         self._stopping = False
         self._closing = False
@@ -497,6 +501,8 @@ class ClaudeAgent:
         if isinstance(result, PermissionResultDeny) and context.tool_use_id:
             self._items.deny(context.tool_use_id)
             self._folders.pop(context.tool_use_id, None)
+        if isinstance(result, PermissionResultAllow) and result.updated_permissions:
+            self._always_allowed |= _rules(result.updated_permissions)
         return result
 
     async def _decide(self, tool: str, input: dict,
@@ -533,9 +539,13 @@ class ClaudeAgent:
         offered = []
         if kind == "permission" and not context.auto_mode_unchecked:  # Claude Code drops a rule for an unchecked call
             offered = _offered_rules(context.suggestions)
-        why = context.decision_reason
-        if context.auto_mode_unchecked:
-            why = f"{why} {_UNCHECKED}" if why else _UNCHECKED
+        more = _UNCHECKED if context.auto_mode_unchecked else None
+        # Claude Code would save these rules, and ask again all the same.
+        if offered and self._reaches_outside(tool, context):
+            offered, more = [], _OUTSIDE.format(path=context.blocked_path)
+        elif offered and _rules(offered) <= self._always_allowed:
+            offered, more = [], _ASKS_ANYWAY
+        why = " ".join(filter(None, [context.decision_reason, more])) or None
         id = uuid.uuid4().hex  # not the call's id: one call may be asked about twice
         if kind == "plan":
             self._open_plans.add(id)
@@ -577,6 +587,14 @@ class ClaudeAgent:
                 return PermissionResultAllow(
                     updated_input={key: value for key, value in input.items() if key != "allowedPrompts"})
         return PermissionResultDeny(message=_WENT_WRONG)  # an answer that does not fit the question
+
+    def _reaches_outside(self, tool: str, context: ToolPermissionContext) -> bool:
+        """Whether a command is asked about for a file outside the chat's folder. Only the folder would allow that, which
+        is more than this command, so it is not offered. For a tool such as Read its rule is enough."""
+        if tool != "Bash" or not context.blocked_path or all(s.type != "addDirectories" for s in context.suggestions):
+            return False
+        folder = Path(os.path.realpath(self._cwd))
+        return not Path(os.path.realpath(folder / context.blocked_path)).is_relative_to(folder)
 
     # Claude Code keeps the folder of a `cd` for the commands after it. A question does not say where its command runs, but
     # the hook just before it does.
@@ -643,12 +661,19 @@ def _place(update: PermissionUpdate) -> str:
     return update.destination or "session"  # as the SDK sends it
 
 
+def _rules(updates: list[PermissionUpdate]) -> set[tuple[str, str]]:
+    return {(_place(update), _written(rule)) for update in updates for rule in update.rules}
+
+
+def _written(rule: PermissionRuleValue) -> str:
+    return f"{rule.tool_name}({rule.rule_content})" if rule.rule_content else rule.tool_name
+
+
 def _always(offered: list[PermissionUpdate]) -> dict | None:
     if not offered:
         return None
     return {
-        "rules": [f"{rule.tool_name}({rule.rule_content})" if rule.rule_content else rule.tool_name
-                  for update in offered for rule in update.rules],
+        "rules": [_written(rule) for update in offered for rule in update.rules],
         "saved": _SAVED[_place(offered[0])],
     }
 
