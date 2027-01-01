@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import remoteauth, terminal, termlock, voice
+from .. import remoteauth, replies, terminal, termlock, voice
 from ..access import TERMINAL_LOCKED_CODE, _is_unlocked, _origin_ok, _owner_only, _unlock_key
 from ..bodies import BodyTooLarge, read_capped
 from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
@@ -419,6 +419,18 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
             items, earlier = [note(f"before_{before}", why).item], False
         still_unlocked(unlock)
         return {"items": items, "earlier": earlier}
+
+    @router.get("/{chat_id}/questions")
+    async def open_questions(chat_id: str, unlock: Unlock):
+        """The open ones, each with its notice in the inbox."""
+        return {"questions": [
+            {"question": question, "item": chats.notices.item_of(question["id"]) if chats.notices else None}
+            for question in find(chat_id).open_questions()]}
+
+    @router.get("/{chat_id}/replies/{item_id}/spoken")
+    async def spoken_reply(chat_id: str, item_id: str, unlock: Unlock):
+        markdown = find(chat_id).finished_reply(item_id)
+        return {"id": item_id, "markdown": markdown, "segments": replies.segments(markdown)}
 
     @router.post("/{chat_id}/messages")
     async def send_message(chat_id: str, request: Request, unlock: Unlock):

@@ -39,6 +39,17 @@ def test_a_second_permission_dismisses_the_first(conn):
     assert [i["id"] for i in store.list_inbox(conn)] == [second["id"]]
 
 
+def test_dismiss_replies_puts_away_only_that_sessions_replies(conn):
+    _reply(conn, 1, session="c_1")
+    _reply(conn, 2, session="c_2")
+    asks = store.add_permission_item(conn, "c_1", "Claude wants to use Bash")
+    store.dismiss_replies(conn, "c_1")
+    assert {i["id"] for i in store.list_inbox(conn)} == {"r_00000002", asks["id"]}
+    changes = conn.total_changes
+    store.dismiss_replies(conn, "c_1")
+    assert conn.total_changes == changes and not conn.in_transaction
+
+
 def test_dismiss_is_idempotent_and_unknown_is_not_found(conn):
     _reply(conn, 1)
     store.dismiss_item(conn, "r_00000001")

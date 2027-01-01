@@ -98,6 +98,8 @@ TESTER_REFUSED = {
     ("POST", "/api/chats/{chat_id}/ticket"),
     ("WS", "/api/chats/ws"),
     ("GET", "/api/chats/{chat_id}/earlier"),
+    ("GET", "/api/chats/{chat_id}/questions"),
+    ("GET", "/api/chats/{chat_id}/replies/{item_id}/spoken"),
     ("POST", "/api/chats/{chat_id}/messages"),
     ("DELETE", "/api/chats/{chat_id}/messages/{message_id}"),
     ("POST", "/api/chats/{chat_id}/attachments"),

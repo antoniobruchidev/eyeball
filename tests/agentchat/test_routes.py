@@ -17,7 +17,7 @@ from claude_agent_sdk import CLIJSONDecodeError
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, manager_app, terminal, termlock
+from eyeball import api, manager_app, replies, terminal, termlock
 from eyeball.agentchat import agents as agents_module
 from eyeball.agentchat import attachments, reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
@@ -78,6 +78,8 @@ ROUTES = [
     ("PUT", "/api/chats/{id}/settings", {"mode": "plan"}, True),
     ("POST", "/api/chats/{id}/terminal", {}, True),
     ("POST", "/api/chats/{id}/voice", None, True),
+    ("GET", "/api/chats/{id}/questions", None, True),
+    ("GET", "/api/chats/{id}/replies/m1:0/spoken", None, True),
 ]
 GATED = [route[:3] for route in ROUTES if route[3]]
 OF_A_CHAT = [route[:3] for route in ROUTES if "{id}" in route[1]]
@@ -487,6 +489,47 @@ def test_the_first_answer_counts(here, agents, trusted):
     second = here.post(path, json={"answer": "allow"})
     assert (second.status_code, second.json()["detail"]) == (409, "Already answered.")
     assert answered.result(5) == {"answer": "deny", "reason": "not now", "answers": None}
+
+
+def test_open_questions_need_the_unlock_and_name_their_notice(remote, here, device, agents, trusted):
+    chat = new_chat(here)
+    assert here.get(f"/api/chats/{chat}/questions").json() == {"questions": []}
+    ask(here, agents.made[0], id="q1")
+    ask(here, agents.made[0], id="q2", tool="Edit")
+    ask(here, agents.made[0], id="q3")
+    assert here.post(f"/api/chats/{chat}/questions/q3/answer", json={"answer": "deny"}).status_code == 200
+
+    locked = remote.get(f"/api/chats/{chat}/questions", headers=device)
+    rows = here.get(f"/api/chats/{chat}/questions").json()["questions"]
+    notices = {item["message"]: item["id"] for item in here.get("/api/inbox").json()["items"]}
+
+    assert (locked.status_code, locked.json()) == (403, LOCKED)
+    assert [row["question"]["id"] for row in rows] == ["q1", "q2"]  # the open ones, the oldest first
+    assert rows[0]["question"]["input"] == {"command": "npm test"}
+    assert [row["item"] for row in rows] == [notices["Claude wants to use Bash"], notices["Claude wants to use Edit"]]
+    assert remote.get(f"/api/chats/{chat}/questions", headers=unlock(remote, device)).json()["questions"] == rows
+
+
+def test_a_reply_in_spoken_parts(here, agents, trusted):
+    chat = new_chat(here)
+    text = "Done.\n\n```sh\nls\n```"
+    on_loop(here, agents.made[0].tell, ItemEvent({"id": "m1:0", "t": "reply", "text": text, "done": True}))
+
+    answer = here.get(f"/api/chats/{chat}/replies/m1:0/spoken")
+
+    assert answer.status_code == 200
+    assert answer.json() == {"id": "m1:0", "markdown": text, "segments": replies.segments(text)}
+    assert [part["kind"] for part in answer.json()["segments"]] == ["speak", "code"]
+
+
+def test_an_unfinished_reply_has_no_spoken_parts(here, agents, trusted):
+    chat = new_chat(here)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "hi"})
+    on_loop(here, agents.made[0].tell, ItemEvent({"id": "m1:0", "t": "reply", "text": "Do", "done": False}))
+    [mine] = [item["id"] for item in here.app.state.chats.get(chat).snapshot()["items"] if item["t"] == "user"]
+
+    for id in ("m1:0", mine, "m9:0"):  # unfinished, no reply, not there
+        assert here.get(f"/api/chats/{chat}/replies/{id}/spoken").status_code == 404, id
 
 
 def test_stop_and_settings_reach_claude(here, agents, trusted):

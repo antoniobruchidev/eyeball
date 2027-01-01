@@ -1416,6 +1416,14 @@ def add_permission_item(
     return get_inbox_item(conn, item_id)
 
 
+def dismiss_replies(conn: sqlite3.Connection, session_id: str) -> None:
+    """Put away the open reply items of a session; it writes only if there is one."""
+    where = "session_id = ? AND kind = 'reply' AND dismissed_at IS NULL"
+    if conn.execute(f"SELECT 1 FROM inbox WHERE {where}", (session_id,)).fetchone():
+        with _writing(conn):
+            conn.execute(f"UPDATE inbox SET dismissed_at = ? WHERE {where}", (_now(), session_id))
+
+
 def dismiss_other_permissions(conn: sqlite3.Connection, keep: Collection[str]) -> None:
     """Put away every open permission item but `keep`. Called all the time, so
     it writes only if there is one."""

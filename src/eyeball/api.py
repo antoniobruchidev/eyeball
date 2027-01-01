@@ -69,6 +69,7 @@ from .agentchat import routes as chat_routes
 from .agentchat.agents import claude_kind, codex_kind
 from .agentchat.attachments import DAY, Folder, seal_key
 from .agentchat.chats import Chats
+from .agentchat.notices import Notices
 from .agentchat.settings import SessionSettings, settings_file
 from .agentchat.trust import Trust
 from .bodies import BodyTooLarge, read_capped
@@ -749,6 +750,9 @@ def create_app(
             await asyncio.sleep(poll_seconds)
 
     def _dismiss_other_permissions(keep: Collection[str]) -> None:
+        chats = app.state.chats
+        if chats is not None and chats.notices is not None:
+            keep = {*keep, *chats.notices.kept()}  # the chats' open questions
         conn = store.connect(db)
         try:
             store.dismiss_other_permissions(conn, keep)
@@ -985,6 +989,13 @@ def create_app(
             app.state.pusher.notify(kind)
         except Exception:
             logger.exception("could not buzz the phone for a %s", kind)
+
+    if app.state.chats is not None:
+        def chat_buzz(kind: str) -> None:
+            if config.load(eyeball_dir)["buzz"]:
+                buzz(kind)
+
+        app.state.chats.notices = Notices(lambda: store.connect(db), chat_buzz)
 
     if devices is not None:
         def device_waiting(_device: dict) -> None:

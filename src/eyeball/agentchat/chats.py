@@ -41,6 +41,7 @@ from .model import (
     cleared_id,
     summed_up,
 )
+from .notices import Notices
 from .settings import UNREADABLE
 
 if TYPE_CHECKING:  # it needs this module
@@ -98,7 +99,7 @@ class Chat:
     def __init__(self, kind: "AgentKind", cwd: Path, session_id: str | None, title: str, items: list[dict],
                  earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"],
                  settings: Settings | None = None, unheard: Callable[[str], list[dict]] = lambda chat_id: [],
-                 files_key: bytes = b"") -> None:
+                 files_key: bytes = b"", notices: Callable[[], Notices | None] = lambda: None) -> None:
         self.id = f"c_{secrets.token_hex(4)}"
         self.kind = kind
         self.session_id = session_id
@@ -114,6 +115,8 @@ class Chat:
         self._settings = settings
         self._unheard = unheard
         self._files_key = files_key
+        self._notices = notices
+        self._reply: str | None = None  # the last finished one of the turn that runs
         # By id, those that the owner gave to this chat. Only here is it known which may be sent, and where they are.
         self._unsent_files: dict[str, Attachment] = {}
         self._sent_files: set[str] = set()  # also of messages that wait
@@ -275,6 +278,16 @@ class Chat:
     def _note(self, text: str, offer: str | None = None) -> None:
         self._put({**note(f"n_{secrets.token_hex(4)}", text).item, "offer": offer})
 
+    # Notices for the phone
+
+    def _notify(self, tell: Callable[[Notices], None]) -> None:
+        """The chat goes on whatever becomes of its notices."""
+        try:
+            if notices := self._notices():
+                tell(notices)
+        except Exception as error:  # its text could hold some of the chat
+            log.warning("A chat's notice for the phone failed: %s", type(error).__name__)
+
     # Messages
 
     async def send(self, text: str, sender: str = "owner", files: list[str] = ()) -> str:
@@ -289,6 +302,7 @@ class Chat:
         self._waiting.append(message)
         if sender == "owner":
             self._held.clear()
+            self._notify(lambda notices: notices.read(self.id))
         self._send_next()
         self._tell_state()
         return message.id
@@ -423,6 +437,7 @@ class Chat:
 
     def _turn_over(self) -> None:
         self._turn_runs = self._stopping = False
+        self._reply = None
 
     async def stop(self) -> None:
         """Ends the turn that runs and answers what is asked with no. What waits is held until the owner sends another.
@@ -469,6 +484,7 @@ class Chat:
         id = question["id"]
         answer = self._open[id] = asyncio.get_running_loop().create_future()
         self._put({"id": id, "t": "question", "question": question})
+        self._notify(lambda notices: notices.asked(self.id, self.kind.name, question))
         self._tell_state()
         try:
             return await answer
@@ -499,6 +515,18 @@ class Chat:
         del self._open[id]
         item = self._items[id]
         self._put({**item, "question": {**item["question"], "state": state, "answer": answer}})
+        self._notify(lambda notices: notices.over(id))
+
+    def open_questions(self) -> list[dict]:
+        """The oldest first."""
+        return [self._items[id]["question"] for id in self._open]
+
+    def finished_reply(self, item_id: str) -> str:
+        """The text of that reply."""
+        item = self._items.get(item_id)
+        if item is None or item["t"] != "reply" or not item["done"]:
+            raise NotFound("There is no such reply.")
+        return item["text"]
 
     def _close_questions(self) -> None:
         for id, waiting in list(self._open.items()):
@@ -594,6 +622,8 @@ class Chat:
             case ItemEvent():
                 self._put(copy.deepcopy(event.item))
                 self._note_turn()
+                if event.item["t"] == "reply" and event.item["done"]:
+                    self._reply = event.item["text"]
             case PieceEvent():
                 if item := self._items.get(event.id):
                     self._items[event.id] = {**item, "text": item["text"] + event.text}
@@ -633,8 +663,11 @@ class Chat:
             case TurnEnd():
                 if event.session_id:
                     self._take_session(event.session_id)
+                reply = self._reply
                 self._turn_over()
                 self._send_next()
+                if reply is not None and not event.stopped and self._status() == "idle":
+                    self._notify(lambda notices: notices.replied(self.id, reply))
                 self._tell_state()
                 if self._looking_up:
                     self._looking_up.cancel()
@@ -695,6 +728,7 @@ class Chats:
         self._clock = clock
         # The commands that a chat handed to the owner and has not heard the end of: {"id", "text"} each.
         self.unheard: Callable[[str], list[dict]] = lambda chat_id: []
+        self.notices: Notices | None = None  # set by `api.create_app`
         self._chats: dict[str, Chat] = {}  # a chat being closed stays in here until its program has ended
         self._closed = False
 
@@ -709,7 +743,7 @@ class Chats:
         self.check_room()
         chat = Chat(self._kinds[agent], cwd, resume, title, items, earlier, self._clock,
                     lambda session_id: self._holder(session_id, agent), self._settings,
-                    lambda chat_id: self.unheard(chat_id), self._files_key)
+                    lambda chat_id: self.unheard(chat_id), self._files_key, lambda: self.notices)
         try:
             chat._agent = chat.kind.make(chat, chat._ask)
         except Exception as error:
@@ -744,6 +778,8 @@ class Chats:
             return
         if chat._closing is None or chat._closing.done():
             chat._end(reason)
+            if reason is None and not self._closed:  # the owner's doing: the replies are seen
+                chat._notify(lambda notices: notices.read(chat.id))
             chat._closing = asyncio.create_task(self._close(chat))
         if not await asyncio.shield(chat._closing):  # goes on even if the one who asked is gone
             raise EyeballError(f"{chat.kind.name} could not be ended. Try again.")
