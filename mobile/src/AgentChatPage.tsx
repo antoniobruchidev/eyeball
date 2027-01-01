@@ -92,10 +92,12 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
     : [];
   const entries: Entry[] = loose.length > 0 ? [...rows, ...loose] : rows;
 
-  // A reply is read once it was on the screen, also where its notice comes only after that.
+  // A reply is read once it was on the screen, also where its notice comes only after that. Only while the chat is live:
+  // until then a newer reply with the same first line may be missing, and its notice would go with an older one.
   const onViewable = useSeen<Entry>(entries, (shown) => {
+    if (phase !== 'live') return;
     for (const [reply, notice] of marked) if (shown.includes(reply)) dismiss(key, notice);
-  }, [...marked.values()].join(' '));
+  }, `${phase} ${[...marked.values()].join(' ')}`);
 
   // Of the chat itself: a notice's card that is put away is nothing new.
   const last = rows.at(-1);

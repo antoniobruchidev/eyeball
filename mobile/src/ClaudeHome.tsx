@@ -31,22 +31,28 @@ export function ClaudeHome({ repo, all }: { repo: OpenRepo; all: boolean }) {
   const [opened, setOpened] = useState<string | null>(null);
   const chats = status.chats && runningChats(status.chats);
   const terminals = status.sessions && agentSessions(status.sessions);
-  const place = chatPlace(chats && terminals && [...chats.map((c) => c.id), ...terminals.map((s) => s.id)], opened, all);
+  // One that was opened by a tap is on a page above this one, which must not open it here again.
+  const [tapped, setTapped] = useState(false);
+  const listed = all || tapped;
+  const place = chatPlace(chats && terminals && [...chats.map((c) => c.id), ...terminals.map((s) => s.id)], opened, listed);
   // It stays with this one, whatever starts or ends beside it.
   if (place.kind === 'chat' && opened !== place.session) setOpened(place.session);
   const started = useCallback((session: string) => {
     if (all) router.push(chatHref(key, session) as never);
-    else setOpened(session);
+    else {
+      setTapped(false);
+      setOpened(session);
+    }
   }, [all, key]);
   if (place.kind === 'chat') {
     return isChatId(place.session) ? <AgentChatPage key={place.session} repo={repo} id={place.session} />
       : <ChatPage key={place.session} repo={repo} session={place.session} onStarted={started} />;
   }
-  return <Overview repo={repo} chats={chats ?? []} live={terminals ?? []} loading={!chats || !terminals} onStarted={started} />;
+  return <Overview repo={repo} chats={chats ?? []} live={terminals ?? []} loading={!chats || !terminals} onStarted={started} onTap={() => setTapped(true)} />;
 }
 
-function Overview({ repo, chats, live, loading, onStarted }: {
-  repo: OpenRepo; chats: ChatRow[]; live: AgentSession[]; loading: boolean; onStarted: (session: string) => void;
+function Overview({ repo, chats, live, loading, onStarted, onTap }: {
+  repo: OpenRepo; chats: ChatRow[]; live: AgentSession[]; loading: boolean; onStarted: (session: string) => void; onTap: () => void;
 }) {
   const colors = useColors();
   const { key, name, status } = repo;
@@ -75,7 +81,7 @@ function Overview({ repo, chats, live, loading, onStarted }: {
     return list.some((i) => i.kind === 'permission') ? 'Asks you something' : reply ? `New: ${reply.first_line}` : otherwise;
   };
   const row = (id: string, title: string, detail: (string | null)[]) => (
-    <Row key={id} title={title} detail={detail.filter(Boolean).join('\n')} count={of(id).length} onPress={() => router.push(chatHref(key, id) as never)} />
+    <Row key={id} title={title} detail={detail.filter(Boolean).join('\n')} count={of(id).length} onPress={() => { onTap(); router.push(chatHref(key, id) as never); }} />
   );
   const text = (words: string, tone: 'muted' | 'error' = 'muted') => <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors[tone] }]}>{words}</Text>;
 

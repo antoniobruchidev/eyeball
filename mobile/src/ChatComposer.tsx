@@ -88,7 +88,10 @@ export function ChatComposer({ repo, id, name, view, gone, over, spoken: { voice
       } catch (e) {
         throw new ApiError('server', notSent(e));
       }
-      if (readDraft(key, field, '') === written) writeDraft(key, field, '', '');
+      // What came back meanwhile stands before it and stays.
+      const now = readDraft<string>(key, field, '');
+      if (now === written) writeDraft(key, field, '', '');
+      else if (now.endsWith(`\n${written}`)) writeDraft(key, field, now.slice(0, -written.length - 1), '');
     });
   };
 
@@ -144,7 +147,8 @@ export function ChatComposer({ repo, id, name, view, gone, over, spoken: { voice
         {line(gone ? 'This chat is gone.' : 'This chat has ended.', 'text')}
         {!gone && state?.reason && line(state.reason)}
         {line('Resume it on the computer')}
-        <Unsent queue={state?.queue ?? []} draft={draft} error={sending.error} />
+        {/* Of a gone chat opened anew nothing is known but what was asked back. */}
+        <Unsent queue={state?.queue ?? asked} draft={draft} error={sending.error} />
         {/* A take that was under way: it can be heard and thrown away, not sent. */}
         {speaking && (voice.state.kind === 'stopping' || voice.state.kind === 'review' || voice.state.kind === 'sending' || voice.state.kind === 'error') && card}
       </View>
@@ -175,7 +179,7 @@ export function ChatComposer({ repo, id, name, view, gone, over, spoken: { voice
 }
 
 /** The owner's words that a chat which is over did not get, to be copied from here. */
-function Unsent({ queue, draft, error }: { queue: ChatState['queue']; draft: string; error: string | null }) {
+function Unsent({ queue, draft, error }: { queue: (Asked & { files?: ChatState['queue'][number]['files'] })[]; draft: string; error: string | null }) {
   const colors = useColors();
   if (queue.length === 0 && draft === '' && error === null) return null;
   const words = (text: string) => <Text selectable style={[styles.line, { color: colors.text }]}>{text}</Text>;

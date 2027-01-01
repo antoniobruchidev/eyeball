@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import { atEnd } from './chat';
 
+/** Quiet for this long after the finger was lifted, the list rests: a glide, if there is one, is told of right after. */
+const LIFTED_MS = 100;
+/** Android does not always tell that a drag or a glide has ended. Quiet for this long, it is taken to have. */
+const DRAG_QUIET_MS = 3000;
+const GLIDE_QUIET_MS = 300;
+
 /** A list of a chat: it follows its end while the reader is there, and otherwise stays where it is. `newest` changes
  * whenever there is something new at the end. Give the list `ref` and `listProps`. */
 export function useFollowEnd<T>(newest: string) {
@@ -12,6 +18,7 @@ export function useFollowEnd<T>(newest: string) {
   const moving = useRef<{ until: number; again?: ReturnType<typeof setTimeout> }>({ until: 0 });
   // A finger on the list, or the list still gliding from it: then nothing moves it but that.
   const held = useRef(false);
+  const quiet = useRef(DRAG_QUIET_MS);
   const settling = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => { clearTimeout(moving.current.again); clearTimeout(settling.current); }, []);
   // The list only guesses the height of what it has not drawn, so it may stop short and has to go on from there.
@@ -51,6 +58,15 @@ export function useFollowEnd<T>(newest: string) {
     held.current = false;
     if (atEnd(size.current)) toEnd(false);
   };
+  const wait = (ms = quiet.current) => {
+    quiet.current = ms;
+    clearTimeout(settling.current);
+    settling.current = setTimeout(() => {
+      // A finger may rest without a move: in a drag only a list at its very end is let go, so that it pulls nobody.
+      const { offset, view, content } = size.current;
+      if (ms !== DRAG_QUIET_MS || offset + view >= content - 2) settle();
+    }, ms);
+  };
 
   return {
     ref: list,
@@ -70,20 +86,22 @@ export function useFollowEnd<T>(newest: string) {
         held.current = true;
         moving.current.until = 0;
         clearTimeout(moving.current.again);
-        clearTimeout(settling.current);
+        wait(DRAG_QUIET_MS);
         leave();
       },
-      // A glide, if there is one, is told of right after.
-      onScrollEndDrag: ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => { measure(nativeEvent); settling.current = setTimeout(settle, 100); },
-      onMomentumScrollBegin: () => clearTimeout(settling.current),
+      onScrollEndDrag: ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => { measure(nativeEvent); wait(LIFTED_MS); },
+      onMomentumScrollBegin: () => { if (held.current) wait(GLIDE_QUIET_MS); },
       onMomentumScrollEnd: ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => { if (held.current) { measure(nativeEvent); settle(); } },
       scrollEventThrottle: 32,
       onScroll: ({ nativeEvent: e }: NativeSyntheticEvent<NativeScrollEvent>) => {
         // Neither the page's own scrolling nor what grew is the reader leaving the end.
-        const still = Date.now() < moving.current.until || e.contentSize.height !== size.current.content || e.layoutMeasurement.height !== size.current.view;
+        const grew = e.contentSize.height !== size.current.content || e.layoutMeasurement.height !== size.current.view;
+        const still = grew || Date.now() < moving.current.until;
+        // A clear move up is the reader's also then: a screen reader or a tap on the status bar, which is no drag.
+        const up = !grew && e.contentOffset.y < size.current.offset - 40;
         measure(e);
-        if (held.current) return;
-        if (atEnd(size.current)) { follow.current = true; if (away !== null) setAway(null); } else if (!still && follow.current) { follow.current = false; setAway(newest); }
+        if (held.current) { wait(); return; }
+        if (atEnd(size.current)) { follow.current = true; if (away !== null) setAway(null); } else if ((!still || up) && follow.current) { follow.current = false; setAway(newest); }
       },
     },
   };

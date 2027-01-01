@@ -460,7 +460,11 @@ describe('a finger on the list', () => {
     await event('onScrollBeginDrag', 1550, 2050);
     await event('onScrollEndDrag', 1400, 2050);
     await event('onMomentumScrollBegin', 1400, 2050);
-    await pass(1000);
+    // A glide tells of each place it passes.
+    for (let i = 1; i <= 5; i += 1) {
+      await pass(200);
+      await event('onScroll', 1400 - i, 2050);
+    }
     await grow(2100, 'more and more');
     await event('onScroll', 1450, 2100);
     expect(end).not.toHaveBeenCalled();
@@ -468,6 +472,79 @@ describe('a finger on the list', () => {
     await pass(1000);
     expect(button('New below')).toBeUndefined();
     await grow(2150, 'more and more and more');
+    expect(end).toHaveBeenCalled();
+  });
+});
+
+describe('a list that is not told that the finger left', () => {
+  const at = (offset: number, content: number) => ({ nativeEvent: { contentOffset: { y: offset }, layoutMeasurement: { height: 500 }, contentSize: { height: content } } });
+  const event = (name: string, offset: number, content: number) => act(() => { list().props[name](at(offset, content)); });
+  const grow = async (content: number) => {
+    mockChat.view = view([reply('r1', 'x'.repeat(content), false)]);
+    await redraw();
+    act(() => list().props.onContentSizeChange(300, content));
+    await pass(1000);
+  };
+  let end: jest.SpyInstance;
+  beforeEach(async () => {
+    end = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    await show();
+    act(() => { list().props.onLayout({ nativeEvent: { layout: { height: 500 } } }); list().props.onContentSizeChange(300, 2000); });
+    await pass(1000);
+    await event('onScroll', 1500, 2000);
+    end.mockClear();
+  });
+  afterEach(() => end.mockRestore());
+  const drag = async (to: number) => {
+    await event('onScrollBeginDrag', 1500, 2000);
+    await event('onScroll', to, 2000);
+  };
+  const glide = async (to: number) => {
+    await event('onScrollBeginDrag', 1500, 2000);
+    await event('onScrollEndDrag', 1400, 2000);
+    await event('onMomentumScrollBegin', 1400, 2000);
+    await event('onScroll', to, 2000);
+  };
+
+  it.each([['a drag', drag], ['a glide', glide]])('%s without an end, at the end, is followed again', async (_what, move) => {
+    await move(1500);
+    await pass(5000);
+    await grow(2100);
+    expect(end).toHaveBeenCalled();
+    expect(button('New below')).toBeUndefined();
+  });
+
+  it.each([['a drag', drag], ['a glide', glide]])('%s without an end, away from the end, pulls nobody back', async (_what, move) => {
+    await move(700);
+    await pass(5000);
+    await grow(2100);
+    expect(end).not.toHaveBeenCalled();
+    expect(button('New below')).toBeDefined();
+  });
+
+  it('a finger that rests near the end for long is left there, and may drag on', async () => {
+    await drag(1480);
+    await pass(60_000);
+    await grow(2100);
+    await event('onScroll', 1470, 2100);
+    await grow(2200);
+    await event('onScroll', 900, 2200);
+    await grow(2300);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a clear move up without a drag leaves the end, also right after a growth', async () => {
+    await act(async () => list().props.onContentSizeChange(300, 2050));
+    await event('onScroll', 1550, 2050);
+    await event('onScroll', 900, 2050);
+    end.mockClear();
+    await grow(2100);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a little move at the end is not leaving it', async () => {
+    await event('onScroll', 1480, 2000);
+    await grow(2100);
     expect(end).toHaveBeenCalled();
   });
 });
@@ -519,6 +596,16 @@ describe('what is opened, and what is new', () => {
     await redraw(repo([notice('n1')]));
     expect(mockDismiss).toHaveBeenCalledWith('r', 'n1');
   });
+});
+
+it('a notice is put away only while the chat is live', async () => {
+  mockChat.phase = 'away';
+  await show(repo([notice('n1')]));
+  await act(async () => { list().props.onViewableItemsChanged({ viewableItems: [{ item: { id: 'r1' } }] }); });
+  expect(mockDismiss).not.toHaveBeenCalled();
+  mockChat.phase = 'live';
+  await redraw();
+  expect(mockDismiss).toHaveBeenCalledWith('r', 'n1');
 });
 
 describe('words that were not sent', () => {
@@ -573,6 +660,44 @@ describe('a take back whose answer is lost', () => {
     mockChat.view = view([reply('r1'), { id: 'm1', t: 'user', text: 'and this', from: 'owner' }]);
     await redraw();
     expect(field().value).toBe('typed since');
+  });
+
+  it('shows them under Not sent in a chat that is gone when it is opened again', async () => {
+    await lose();
+    await type('');
+    await act(async () => tree.unmount());
+    Object.assign(mockChat, { phase: 'gone', view: { state: null, items: [], earlier: false } });
+    await show();
+    expect(words()).toContain('Not sent');
+    expect(words()).toContain('and this');
+  });
+
+  it.each(['before', 'after'])('words that come back %s a send is answered do not double what was sent', async (when) => {
+    await lose();
+    let sent!: () => void;
+    mockApi.send.mockReturnValue(new Promise<void>((done) => { sent = done; }));
+    await press('Send');
+    const back = async () => { mockChat.view = view([reply('r1')]); await redraw(); };
+    if (when === 'before') await back();
+    await act(async () => sent());
+    if (when === 'after') await back();
+    expect(field().value).toBe('and this');
+  });
+
+  it.each(['before', 'after'])('nor one taken back and answered %s the send is', async (when) => {
+    let taken!: (text: string) => void;
+    let sent!: () => void;
+    mockApi.take.mockReturnValue(new Promise<string>((done) => { taken = done; }));
+    mockApi.send.mockReturnValue(new Promise<void>((done) => { sent = done; }));
+    mockChat.view = view([reply('r1')], queued);
+    await show();
+    await press('Take back');
+    await type('typed since');
+    await press('Send');
+    if (when === 'before') await act(async () => taken('and this'));
+    await act(async () => sent());
+    if (when === 'after') await act(async () => taken('and this'));
+    expect(field().value).toBe('and this');
   });
 
   it('a second try that is answered brings them once', async () => {

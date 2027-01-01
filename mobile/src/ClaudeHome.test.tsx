@@ -118,3 +118,11 @@ it('a notice of no terminal does not stand as one of a terminal that ended', asy
   expect(text.indexOf('Other notices')).toBeGreaterThan(text.indexOf('line of left'));
   expect(text.indexOf('a.txt')).toBeGreaterThan(text.indexOf('Other notices'));
 });
+it('a chat opened by a tap while a list was unread does not open again on the page below', async () => {
+  await show(repo([s('aaaa1')], [], null));
+  await press('Claude · aaaa');
+  expect(mockPush).toHaveBeenCalledWith('/repo/r/claude/aaaa1');
+  await redraw(repo([s('aaaa1')]));
+  expect(words()).not.toContain('chat aaaa1');
+  expect(words()).toContain('Claude · aaaa');
+});
