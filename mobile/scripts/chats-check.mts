@@ -55,7 +55,7 @@ async function appModules(): Promise<any> {
         export { ChatLink } from './chatSocket';
         export { useAgentChat } from './useAgentChat';
         export { agentOf, runningChats, isChatId } from './agentChats';
-        export { noticesOf } from './chatRows';
+        export { noticesOf } from './chatItems';
         export { chatCardOf, chatDrawing } from './chatAsk';
         export { itemRoute } from './inbox';
         export { TerminalLockState } from './terminalLock';
@@ -65,7 +65,7 @@ async function appModules(): Promise<any> {
     },
     bundle: true, platform: 'node', format: 'cjs', outfile: out, logLevel: 'error',
     nodePaths: [join(mobile, 'node_modules')],
-    // As Metro looks; esbuild would take ./chatRows for ChatRows.tsx.
+    // As Metro looks; esbuild would take ./markdown for Markdown.tsx.
     resolveExtensions: ['.ts', '.tsx', '.js', '.json'],
     define: { 'process.env.NODE_ENV': '"development"', __DEV__: 'true' },
     plugins: [{

@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ActionItem, ChatState, NoteItem, ReplyItem, UserItem } from './agentChatApi';
 import { ClosedQuestion } from './ChatQuestionCard';
-import { actionLine, cut, inputText, resultText, stepsLine, type Row } from './chatRows';
+import { actionLine, cut, inputText, resultText, stepsLine, type Row } from './chatItems';
 import { Markdown } from './Markdown';
 import { Button } from './parts';
 import { useColors } from './theme';

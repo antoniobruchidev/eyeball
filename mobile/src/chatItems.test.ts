@@ -1,6 +1,6 @@
 import type { ActionItem, ChatItem } from './agentChatApi';
 import type { InboxItem } from './api';
-import { actionLine, cut, CUT_AT, inputText, noticesOf, resultText, rowsOf, stepsLine } from './chatRows';
+import { actionLine, cut, CUT_AT, inputText, noticesOf, resultText, rowsOf, stepsLine } from './chatItems';
 import { EMPTY_VIEW } from './chatView';
 
 const act_ = (id: string, over: Partial<ActionItem> = {}): ActionItem => ({ id, t: 'action', tool: 'Bash', input: { command: `run ${id}` }, result: 'out', failed: false, done: true, ...over });

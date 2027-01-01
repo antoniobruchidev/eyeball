@@ -6,7 +6,7 @@ import type { InboxItem } from './api';
 import { ChatComposer, useChatActions } from './ChatComposer';
 import { ChatQuestionCard } from './ChatQuestionCard';
 import { ChatRow } from './ChatRows';
-import { noticesOf, rowsOf, type Row } from './chatRows';
+import { noticesOf, rowsOf, type Row } from './chatItems';
 import { ElsewhereBar } from './ElsewhereBar';
 import { KeyboardSpace } from './KeyboardSpace';
 import { Button, Card } from './parts';
