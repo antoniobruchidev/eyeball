@@ -20,7 +20,7 @@ import pytest
 from eyeball import runner
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 RELEASES = "https://github.com/antoniobruchidev/eyeball/releases/download"
 # How it installs Eyeball. The settings for uv in the package count only in its own folder: without the option a second
 # Claude Code, of 312 MB, comes along.
@@ -636,8 +636,8 @@ def test_half_a_path_that_uv_passes_over_stops_nothing(machine, name):
 
 
 def test_a_newer_release_stops(machine):
-    machine.has_release("0.10.0")  # newer than 0.3.0, though not as text
-    machine.refused("Eyeball 0.10.0 is installed, which is newer than the 0.3.0")
+    machine.has_release("0.10.0")  # newer than 0.4.0, though not as text
+    machine.refused("Eyeball 0.10.0 is installed, which is newer than the 0.4.0")
 
 
 def _old(version: str) -> str:
@@ -651,7 +651,7 @@ def test_an_older_release_is_upgraded(machine, by_address):
     else:
         machine.has_release("0.1.9")
     r = machine.run("y\n")
-    assert r.code == 0 and "Upgrade Eyeball 0.1.9 to 0.3.0? [y/N]" in r.asked
+    assert r.code == 0 and "Upgrade Eyeball 0.1.9 to 0.4.0? [y/N]" in r.asked
     assert "Your checks, their history and your settings stay." in r.out
     # With the libraries that it was tested with, like the install.
     assert machine.handed_over() == [
@@ -687,15 +687,15 @@ def test_no_leaves_the_present_one(machine, source, answers):
      "(feat/one)", ["git+https://example.com/x/eyeball@feat/one#subdirectory=in"]),
     (', git = "ssh://git@example.com/x/eyeball.git?rev=v1"', "ssh://git@example.com",
      ["git+ssh://git@example.com/x/eyeball.git@v1"]),
-    (', url = "https://example.com/eyeball-0.3.0-py3-none-any.whl"', "the address https://example",
-     ["https://example.com/eyeball-0.3.0-py3-none-any.whl"]),
+    (', url = "https://example.com/eyeball-0.4.0-py3-none-any.whl"', "the address https://example",
+     ["https://example.com/eyeball-0.4.0-py3-none-any.whl"]),
 ])
 def test_another_source_is_named_and_its_command_kept(machine, source, named, words):
     machine.has(source)
     r = machine.run("y\n")
     assert r.code == 0 and "Eyeball is installed here from the " in r.out and named in r.out
     assert "Your checks, their history and your settings stay." in r.out
-    assert "Replace it with the release 0.3.0? [y/N]" in r.asked
+    assert "Replace it with the release 0.4.0? [y/N]" in r.asked
     setup, upgraded, previous, command = machine.handed_over()
     assert (setup, upgraded, previous) == ("setup", "--upgraded", "--previous")
     # What a shell makes of it when the person pastes it.

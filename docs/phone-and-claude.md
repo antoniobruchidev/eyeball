@@ -51,8 +51,8 @@ The app knows two kinds of conversation:
    A Claude in another terminal program, or inside tmux or screen, is not in the
    app.
 
-For the chats of the dashboard you need version 1.1.0 of the app and an Eyeball
-newer than 0.3.0. With Eyeball 0.3.0 the app lists the chats, follows them, and
+For the chats of the dashboard you need version 1.1.0 of the app and Eyeball
+0.4.0 or newer. With Eyeball 0.3.0 the app lists the chats, follows them, and
 lets you write, speak, stop and answer in an open chat, but the phone doesn't
 buzz for them, **For you** shows nothing of them and **Play** doesn't work.
 Before 0.3.0 the app lists no chats. Version 1.0.0 of the app buzzes for them,

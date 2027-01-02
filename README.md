@@ -174,9 +174,14 @@ two fight over the port.
 
 ### Install the phone app
 
-There is no Android download of the phone app yet. On an iPhone, ask Antonio for
-a TestFlight invite, through [antoniobruchi.dev](https://antoniobruchi.dev).
-Without the app, open Eyeball in the phone's browser, with Tailscale on.
+On Android, open this file on the phone and install it:
+[eyeball-1.1.0.apk](https://github.com/antoniobruchidev/eyeball/releases/download/v0.4.0/eyeball-1.1.0.apk).
+It is not in the Play Store, so Android asks you to allow your browser to install
+apps. Small updates then arrive by themselves; for a new version you install a new
+file.
+
+On an iPhone, ask Antonio for a TestFlight invite, through
+[antoniobruchi.dev](https://antoniobruchi.dev). Without the app, open Eyeball in the phone's browser, with Tailscale on.
 
 To connect the phone:
 

@@ -421,7 +421,7 @@ shows one as it is written, sends your words, typed or spoken, stops the agent a
 answers its questions. The phone buzzes when a chat has replied or asks. It is
 the same chat in both places, and the first answer to a question counts.
 
-This needs version 1.1.0 of the app and an Eyeball newer than 0.3.0. With
+This needs version 1.1.0 of the app and Eyeball 0.4.0 or newer. With
 Eyeball 0.3.0 the app lists the chats, follows them, and you can write, speak,
 stop and answer in an open chat; the buzzes, the entries on **For you** and
 **Play** are missing.
