@@ -94,7 +94,8 @@ from the session ending and never shows a dropped viewer as a dead shell.
 If the connection drops, as when your computer slept or changed networks, the
 terminal window says **Connection lost** and connects again by itself. The session
 goes on meanwhile. What you type before it is back is not sent. On another device
-it asks for the terminal password first if the unlock has ended.
+it asks for the terminal password first if the unlock has ended, as it has after a
+sleep.
 
 ### The ten-session limit
 
@@ -238,13 +239,14 @@ its running repos. An unlock ends after:
 - 10 minutes without terminal activity. Looking at a terminal is none, and neither
   is a window that connects again by itself
 - the page hidden for 30 seconds, in the browser
+- your computer waking from sleep, in the browser
 - the app going to the background, on the phone
 - a page reload, or **Lock now** at the top of the page
 - Forget or Rotate of that device
 - a password change or clear
 - a restart of that server
 
-**Stay unlocked longer**, in the Devices panel, makes the first three longer: 8
+**Stay unlocked longer**, in the Devices panel, makes three of these longer: 8
 hours without activity, a hidden page doesn't lock, and the phone app locks after 30
 minutes in the background. It is off until you turn it on, which needs the terminal
 password, and it counts for every repo and device of the computer. A device that is
@@ -252,11 +254,13 @@ unlocked already follows with its next unlock. When you turn it off, such a devi
 still locks after 10 minutes without activity. The phone app does this from version
 1.1.0 on, with its latest update; an older one goes on locking at once.
 
-With it on, rely on the screen lock of your devices: whoever gets to one whose screen
-is open can run commands on your computer.
+With it on, lock the screen of your devices when you leave them: whoever gets to one
+whose screen is open can run commands on your computer. Browsers don't tell a page
+that the screen was locked, only a sleep can be noticed. So a computer whose screen
+was locked without sleeping is still unlocked here when you come back to it.
 
 A session whose unlock ends keeps running. Its window shows Locked and the
-unlock prompt, not "session ended".
+unlock prompt, not "session ended", and hides what the shell said.
 
 ### Wrong passwords
 

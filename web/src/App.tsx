@@ -52,7 +52,8 @@ import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, filesAllowed, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
-import { installHiddenLock } from './lib/terminalLock'
+import { installHiddenLock, lock } from './lib/terminalLock'
+import { onWake } from './lib/wake'
 import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
@@ -144,6 +145,8 @@ export default function App() {
   useEffect(() => { setSelectedVersion(null) }, [selectedId])
   // A remote dashboard locks the terminal again after being hidden a while.
   useEffect(() => installHiddenLock(), [])
+  // Whoever wakes the computer types the password, however long the unlock holds.
+  useEffect(() => onWake(lock), [])
 
   // Set just before the refresh that follows a verdict or an archive: that
   // task is done with, so the queue should move on to the next pending one.

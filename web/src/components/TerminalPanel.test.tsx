@@ -243,6 +243,19 @@ describe('TerminalPanel lock', () => {
     expect(lockLib.hasToken()).toBe(false)
   })
 
+  it('hides what the shell said while it is locked', async () => {
+    await unlockWith()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    const { container } = render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await screen.findByText('s1')
+    const shell = container.querySelector('.terminal-clip') as HTMLElement
+    expect(shell.style.visibility).toBe('')
+    act(() => lockLib.lock())
+    expect(shell.style.visibility).toBe('hidden')
+    await act(unlockWith)
+    expect(shell.style.visibility).toBe('')
+  })
+
   it('comes back when the password is typed elsewhere on the page', async () => {
     await unlockWith()
     vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])

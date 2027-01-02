@@ -12,6 +12,7 @@ import { TERMINAL_CLASS } from '../lib/hotkeys'
 import { VoiceButton, VoiceOff } from './VoiceButton'
 import { UnlockPrompt } from './UnlockPrompt'
 import { hasToken, lock, LOCKED_CLOSE_CODE, LockedError, subscribe } from '../lib/terminalLock'
+import { onWake } from '../lib/wake'
 import { finishedMarker, newHandoffTabs, tabBadge, tabLabel, visibleTabs } from '../lib/terminalTabs'
 import type { TerminalSession, VoiceStatus } from '../types'
 
@@ -24,8 +25,6 @@ const OWN_COPY_MS = 10_000
 const RETRY_SECONDS = [1, 2, 5]
 /** A request without an answer for so long has failed. */
 const ANSWER_MS = 15_000
-/** More than the minute to which a browser slows the timers of a hidden page. */
-const SLEPT_MS = 90_000
 
 function inTime<T>(answer: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -318,22 +317,17 @@ export function TerminalPanel({
   }, [attach])
 
   // A computer that slept may not hear for minutes that its connection is
-  // gone, and the tab takes no key meanwhile. A clock that jumped tells.
-  useEffect(() => {
-    let seen = Date.now()
-    const timer = setInterval(() => {
-      const slept = Date.now() - seen > SLEPT_MS
-      seen = Date.now()
-      const id = activeIdRef.current
-      if (!slept || !id || !socketRef.current || isFinished() || !unlockedRef.current) return
-      attachSeq.current += 1  // its close is no news then
-      socketRef.current.close()
-      socketRef.current = null
-      comeBackRef.current(id)
-      retryRef.current?.now()
-    }, SLEPT_MS / 9)
-    return () => clearInterval(timer)
-  }, [])
+  // gone, and the tab takes no key meanwhile. Where there is a lock the page
+  // locks instead, and the unlock connects.
+  useEffect(() => gated ? undefined : onWake(() => {
+    const id = activeIdRef.current
+    if (!id || !socketRef.current || isFinished()) return
+    attachSeq.current += 1  // its close is no news then
+    socketRef.current.close()
+    socketRef.current = null
+    comeBackRef.current(id)
+    retryRef.current?.now()
+  }), [gated])
 
   useEffect(() => {
     const now = () => { if (!document.hidden) retryRef.current?.now() }
@@ -648,7 +642,8 @@ export function TerminalPanel({
           <button className="link-button" onClick={() => setUncopied(null)}>Dismiss</button>
         </p>
       )}
-      <div className="terminal-clip">
+      {/* Locked: what the shell said last is not to be read either. It keeps its size. */}
+      <div className="terminal-clip" style={unlocked ? undefined : { visibility: 'hidden' }}>
         <div
           className="terminal-host"
           ref={hostRef}

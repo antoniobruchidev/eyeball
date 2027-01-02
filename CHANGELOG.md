@@ -16,7 +16,7 @@ own store version numbers; each release says which app versions it pairs with.
 - Your phone buzzes when a chat replies or asks something. This comes with the
   server, whatever version the app is.
 - "Stay unlocked longer", in the Devices panel: the terminal password then holds for 8
-  hours without activity, a hidden page stays unlocked, and the phone app locks only
+  hours without activity, a hidden page stays unlocked until the computer sleeps, and the phone app locks only
   after 30 minutes in the background. It is off by default, and changing it needs the
   password.
 - A "Lock now" button at the top of the dashboard, while it is unlocked.
@@ -26,6 +26,9 @@ own store version numbers; each release says which app versions it pairs with.
 ### Changed
 
 - The phone app's Claude page is now called Chats.
+- On another device, the dashboard locks when that device wakes from sleep: it asks for
+  the terminal password again.
+- A locked terminal window no longer shows what the shell said last.
 - Before it stops or restarts a repo, the phone app names the running chats that
   end, as well as the open terminals.
 

@@ -3,7 +3,8 @@ import { Attribution } from '../components/Attribution'
 import { DevicePrompts } from '../components/DevicePrompts'
 import { errorCopy } from '../components/UnlockPrompt'
 import { waiting } from '../lib/devices'
-import { lockHidden, onceHidden } from '../lib/terminalLock'
+import { lock, lockHidden, onceHidden } from '../lib/terminalLock'
+import { onWake } from '../lib/wake'
 import { LockNow } from '../components/LockTimes'
 import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
 import { AdoptionDialog, AdoptionNotice } from './Adoption'
@@ -60,10 +61,13 @@ export function ManagerApp() {
 
   // As the dashboard: locked again after being hidden a while. What holds a
   // token goes, too; anything else may hold something typed.
-  useEffect(() => onceHidden(() => {
-    lockHidden()
-    setOpened(now => now === 'link' || now === 'phone' ? null : now)
-  }), [])
+  // After a sleep of the computer always, however long the unlock holds.
+  useEffect(() => {
+    const closeLinks = () => setOpened(now => now === 'link' || now === 'phone' ? null : now)
+    const offHidden = onceHidden(() => { lockHidden(); closeLinks() })
+    const offWake = onWake(() => { lock(); closeLinks() })
+    return () => { offHidden(); offWake() }
+  }, [])
 
   // What opened a dialog may be gone by the time it closes.
   const wasOpen = useRef(false)

@@ -35,13 +35,13 @@ export function LockTimes() {
       </label>
       <p className="modal-note">
         {long
-          ? 'The terminal password holds for 8 hours without activity, also while the page is hidden. The phone app locks after 30 minutes in the background.'
+          ? 'The terminal password holds for 8 hours without activity, also while the page is hidden. When this device wakes from sleep, the page locks. The phone app locks after 30 minutes in the background.'
           : 'The terminal password holds for 10 minutes without activity. A hidden page locks after 30 seconds, and the phone app as soon as you leave it.'}
         {' '}This is for every device and every repo of this computer.
       </p>
       {!long && (
         <p className="modal-note">
-          With it on, rely on the screen lock of your devices: whoever gets to one that is open can run commands here.
+          With it on, lock the screen of your devices when you leave them: whoever gets to one that is open can run commands here. The page can't tell that a screen was locked, only that the device slept.
         </p>
       )}
       {prompt}
