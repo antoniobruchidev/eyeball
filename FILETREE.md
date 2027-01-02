@@ -616,7 +616,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_store_verdict.py` — Tests verdict permissions: agents cannot pass or fail tasks, while human verdicts set status, resolution time, and notes. <!--hash:5308453f-->
 - `test_store_verdict_by.py` — Tests the verdict_by field: human and tester verdicts are recorded, other actors refused, reopening clears it. <!--hash:27b25c8c-->
 - `test_supervisor.py` — Tests the service supervisor: starting multi-step services, tracking step processes, and managing their lifecycle. <!--hash:d27b8e1d-->
-- `test_terminal.py` — Tests the terminal session layer: PTY reads and writes, client eviction, the ten-session cap, kept sessions and eviction, and a replay that does not repeat a clipboard write. <!--hash:2ecdf254-->
+- `test_terminal.py` — Tests the terminal session layer: PTY reads and writes, client eviction, the ten-session cap, kept sessions and eviction, and a replay that does not repeat a clipboard write. <!--hash:ac411d67-->
 - `test_terminal_api.py` — Tests the terminal HTTP and WebSocket API against a real shell, including host guarding and session input and output. <!--hash:faf33fd6-->
 - `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:a5ed5216-->
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:85f0096d-->

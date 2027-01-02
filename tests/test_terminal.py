@@ -111,16 +111,21 @@ def test_child_runs_in_the_given_directory(tmp_path):
 def test_close_escalates_to_sigkill_when_sighup_is_ignored(tmp_path):
     async def go():
         session = terminal.start_session(
-            "abc123", ["/bin/sh", "-c", "trap '' HUP; sleep 60"],
+            "abc123", ["/bin/sh", "-c", "trap '' HUP; echo ready; sleep 60"],
             cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
         )
         pid = session.pid
+        await read_until(session, b"ready")  # the signal is ignored from here on
         # A short grace so the test does not wait out the real
         # KILL_GRACE_SECONDS: this shell ignores the SIGHUP close() sends
         # first, so nothing but the SIGKILL escalation ends it.
         await session.close(grace=0.2)
+        # The kill is sent to all at once, but the shell's child may take a
+        # moment longer to go than the shell that close() waits for.
         with pytest.raises(OSError):
-            os.killpg(pid, 0)
+            for _ in range(200):
+                os.killpg(pid, 0)
+                await asyncio.sleep(0.01)
 
     run(go())
 
